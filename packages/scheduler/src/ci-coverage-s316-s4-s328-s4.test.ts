@@ -158,6 +158,8 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         'lib/chat-send-key.test.ts',
         'lib/harness/callback-chat.test.ts',
         'lib/harness/callback-gate.test.ts',
+        // #343: heartbeat log tools (own-scope, concierge, cross-company, size, secrets).
+        'lib/harness/heartbeat-log-tools.test.ts',
         'lib/vault-oauth-state-clock.test.ts',
         // TB-363 (Test verdict MUST-3): notice tests carrying the A1/A2/A3/A5/A6/A8/A10/A12 and
         // M6/M7 claim-key kills — CI must actually run them for the kills to count.

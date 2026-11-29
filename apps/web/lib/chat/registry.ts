@@ -304,6 +304,9 @@ export function createChatRequestContext(
     agentId: agentRecord.id,
     companyId: agentRecord.companyId,
     jobId: `chat-${agentRecord.id}`,
+    // #343: dashboard chat is the concierge. Heartbeat wakes do not set this, so they
+    // stay on their own runs. This flag does not wake the model on status ticks.
+    concierge: true,
     // TASK-1: audit context for the private chat task list (source_thread_id + requestedBy).
     threadId: opts?.threadId ?? undefined,
     requestingUserId: opts?.requestingUser?.userId,
