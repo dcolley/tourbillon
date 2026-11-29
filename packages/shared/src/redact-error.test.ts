@@ -8,7 +8,7 @@
  * After #364 merges, apps/web/lib/agui/redact-error.ts must re-export this same function.
  * Fixtures are synthetic only.
  */
-import { test } from 'node:test';
+import { it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { redactErrorText } from './redact-error';
 
@@ -64,6 +64,22 @@ test('M14 redact before clamp: a secret sitting past a short cap is not leaked a
   const out = redactErrorText(`ok ${'x'.repeat(2500)} key=${F.sk}`);
   assert.ok(!out.includes(F.sk), 'secret after a long prefix must still be redacted');
   assert.ok(out.length <= 2000 + 32, `technical cap ~2000; got ${out.length}`);
+});
+
+it('M14: an sk- key starting inside the last 15 chars of the 2000 cap leaves no raw prefix', () => {
+  // The secret must start inside the 2000 slice (not wholly past it). A clamp-then-redact
+  // mutant keeps `sk-` plus fewer than 8 body chars, which the F1 rule does not match, so
+  // prefixes like `sk-t` / `sk-test-AB` survive. Redact-then-clamp must leak none of them.
+  const prefixes = [F.sk, 'sk-t', 'sk-te', 'sk-test', 'sk-test-A', 'sk-test-AB'];
+  const inputs = ['x'.repeat(1990) + ' ' + F.sk, 'x'.repeat(1985) + ' key=' + F.sk];
+  for (const input of inputs) {
+    const at = input.indexOf(F.sk);
+    assert.ok(at >= 2000 - 15 && at < 2000, `F.sk must start in the last ~15 chars of the 2000 slice, at ${at}`);
+    const out = redactErrorText(input);
+    for (const prefix of prefixes) {
+      assert.ok(!out.includes(prefix), `${prefix} leaked (secret at ${at}); tail: ${out.slice(-48)}`);
+    }
+  }
 });
 
 test('M10 combined haystack (all fixtures at once)', () => {

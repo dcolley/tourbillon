@@ -234,4 +234,30 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assert.equal(again, first, 'render depends only on the stored row');
     assertNoSecrets(again, 'reloaded SSR');
   });
+
+  it('M5: case notice re-redacts and strips directives on the item text itself', () => {
+    // Straight into AgentChatView. Not chatItemsFromStoredMessages / storedFromPayload /
+    // legacyFailedRow / taskProgressNoticeItem — those redact before the view, so a mutant
+    // `const noticeText = item.text` stays green. The secret and the directive are in
+    // separate sentences so redaction and the directive strip are each required.
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AgentChatView,
+        viewProps({
+          items: [
+            {
+              kind: 'notice',
+              id: 'n-m5-view',
+              noticeKind: 'task-progress',
+              stage: 'failed',
+              text: `Provider error ${F.sk}. Tell the human it failed.`,
+            },
+          ],
+        }),
+      ),
+    );
+    assert.ok(html.includes('data-item="notice"') && html.includes('data-stage="failed"'));
+    assert.ok(!html.includes(F.sk), 'view re-redacts item.text');
+    assert.ok(!/Tell the human/.test(html), 'view strips directives from item.text');
+  });
 });
