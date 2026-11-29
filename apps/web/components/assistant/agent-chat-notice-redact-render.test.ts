@@ -61,6 +61,14 @@ const ev = {
   title: 'Search AI news',
 };
 
+/**
+ * Stored row in the shape Mastra 1.81 `signalToDBMessage` actually writes:
+ * text part = human line, `content.metadata.signal` = {id, type, tagName, createdAt,
+ * acceptedAt, attributes, metadata}. There is no top-level `technical` — the redacted
+ * failure text is `signal.metadata.technical` (PM N1(a)). Written reason for diverging
+ * from the seed's payload-spread fixture: that spread is a shape Mastra never stores,
+ * so a reload assertion against it does not prove the technical text survives.
+ */
 function storedFromPayload(id: string, stage: 'done' | 'failed' | 'waiting_on_user', detail?: string, title?: string): StoredThreadMessage {
   const p = taskProgressSignalPayload({
     ...ev,
@@ -69,17 +77,26 @@ function storedFromPayload(id: string, stage: 'done' | 'failed' | 'waiting_on_us
     status: stage === 'failed' ? 'failed' : 'succeeded',
     detail,
   } as never);
-  const rest = Object.fromEntries(Object.entries(p as object).filter(([k]) => k !== 'tagName' && k !== 'attributes' && k !== 'contents' && k !== 'transient'));
   return {
     id,
     role: 'signal',
     content: {
       format: 2,
       parts: [{ type: 'text', text: p.contents }],
-      metadata: { signal: { id, type: 'reactive', tagName: p.tagName, attributes: p.attributes, contents: p.contents, ...rest } },
+      metadata: {
+        signal: {
+          id,
+          type: 'reactive',
+          tagName: p.tagName,
+          createdAt: '2026-11-29T00:00:00.000Z',
+          acceptedAt: '2026-11-29T00:00:00.000Z',
+          attributes: p.attributes,
+          ...(p.metadata ? { metadata: p.metadata } : {}),
+        },
+      },
     },
     type: p.tagName,
-  } as unknown as StoredThreadMessage;
+  };
 }
 
 /** Legacy pre-hotfix row: raw engine text + model directives, as main b5ca128 would have stored. */
@@ -158,6 +175,24 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assertNoSecrets(body, 'open toggle body');
     assertNoSecrets(html, 'open SSR page');
     assert.ok(body.includes('ECONNREFUSED') || body.includes('exit 137'), 'honest redacted technical text');
+  });
+
+  it('N1a: open toggle body is signal.metadata.technical, not the 120-char attribute copy', () => {
+    // Distinctive token sits past the attribute-bag clamp. A reader that falls back to
+    // attributes.technical cannot see it; metadata.technical (2000-char cap) can.
+    const detail = `${'x'.repeat(180)} TAIL-BEYOND-BAG ${RAW}`;
+    const row = storedFromPayload('n-fail-long', 'failed', detail);
+    const signal = (row.content as {
+      metadata: { signal: { technical?: unknown; attributes?: { technical?: string }; metadata?: { technical?: string } } };
+    }).metadata.signal;
+    assert.equal(signal.technical, undefined, 'no top-level technical on the stored signal');
+    assert.ok(signal.metadata?.technical?.includes('TAIL-BEYOND-BAG'), 'full technical is signal.metadata.technical');
+    assert.ok(!signal.attributes?.technical?.includes('TAIL-BEYOND-BAG'), 'attribute bag is the clamped copy');
+    const { html, stored } = render([row], true);
+    const body = html.match(/<[^>]*data-error-details(?!-toggle)[^>]*>[\s\S]*?<\/[^>]+>/)?.[0] ?? '';
+    assert.ok(body.includes('TAIL-BEYOND-BAG'), 'toggle body is the full metadata technical text');
+    assertNoSecrets(html, 'long failed SSR');
+    assertNoSecrets(stored, 'long failed stored row');
   });
 
   it('MUST-4/M13: a legacy raw stored row still renders redacted (defensive path)', () => {

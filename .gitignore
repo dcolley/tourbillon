@@ -29,6 +29,9 @@ Thumbs.db
 *.log
 logs/
 
+# Task-notification harness artifact (apps/web/scripts/run-task-notification-tests.mjs)
+.tn-verdicts.json
+
 # Company workspace data
 data/company-workspaces/
 

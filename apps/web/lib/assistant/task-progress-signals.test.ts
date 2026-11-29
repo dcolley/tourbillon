@@ -199,6 +199,7 @@ test('handle: status→contents — done, failed (another look), skipped (decisi
     const h = harness();
     assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'failed', status: 'failed', detail: 'worker died (exit 137)' })), 'queued');
     assert.match(h.delivered[0]!.payload.technical ?? '', /worker died \(exit 137\)/, 'reason survives in the redacted technical field');
+    assert.match(h.delivered[0]!.payload.metadata?.technical ?? '', /worker died \(exit 137\)/, 'same text is on the persisted metadata slot');
     assert.match(String(h.delivered[0]!.payload.attributes.technical ?? ''), /worker died/, 'technical bag copy too');
   }
 });
