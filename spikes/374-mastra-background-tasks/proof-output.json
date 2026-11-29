@@ -1,0 +1,702 @@
+{
+  "coreVersion": "1.81.0",
+  "databaseUrlHost": "127.0.0.1/tourbillon_spike",
+  "notifyAgentOnFinishInPackage": false,
+  "idleDone": {
+    "streamAtHoldBoundary": "ended",
+    "modelStepsAtBoundary": 2,
+    "scriptedStepsLeftAtBoundary": 2,
+    "modelStepsAfterRelease": [
+      "tool:runTask:{\"mode\":\"hold\"}",
+      "text:Started the task."
+    ],
+    "transcript": {
+      "count": 2,
+      "roles": [
+        "user",
+        "assistant"
+      ],
+      "texts": [
+        "Summarize AI news in a task and post the result here.",
+        "Started the task."
+      ],
+      "textsHaveSecret": false,
+      "jsonHasSecret": false,
+      "hasSecret": false,
+      "hasResult": true,
+      "hasQuestion": false,
+      "hasResumeAnswer": false,
+      "hasMissingScope": false,
+      "hasSuspendedTools": false
+    },
+    "executeScopes": [
+      {
+        "mode": "hold",
+        "agentId": "a-spike",
+        "companyId": "c-spike",
+        "threadId": null,
+        "resumeSeen": false,
+        "suspendFn": "function",
+        "contextKeys": [
+          "mastra",
+          "memory",
+          "runId",
+          "requestContext",
+          "actor",
+          "workspace",
+          "browser",
+          "observe",
+          "writer",
+          "tracing",
+          "loggerVNext",
+          "metrics",
+          "tracingContext",
+          "abortSignal",
+          "background",
+          "agent",
+          "workflow"
+        ],
+        "agentKeys": [
+          "agentId",
+          "toolCallId",
+          "messages",
+          "getMessages",
+          "suspend",
+          "resumeData",
+          "suspendedToolRunId",
+          "suspendPayload",
+          "threadId",
+          "resourceId",
+          "outputWriter",
+          "flushMessages",
+          "isBackgroundTask"
+        ]
+      }
+    ]
+  },
+  "untilIdleDone": {
+    "stream": "ended",
+    "modelSteps": [
+      "tool:runTask:{\"mode\":\"soon\"}",
+      "text:Started the task.",
+      "tool:probeScope:{}",
+      "text:Reply once: RESULT_SUMMARY is on the thread."
+    ],
+    "unusedScript": [],
+    "completeHooks": 1,
+    "probes": [
+      {
+        "agentId": "a-spike",
+        "companyId": "c-spike",
+        "threadId": null,
+        "toolResult": {
+          "summary": "No open tasks.",
+          "count": 0,
+          "open": 0,
+          "tasks": []
+        },
+        "threw": null
+      }
+    ],
+    "transcript": {
+      "count": 2,
+      "roles": [
+        "user",
+        "assistant"
+      ],
+      "texts": [
+        "Summarize AI news in a task and post the result here.",
+        "Started the task.",
+        "Reply once: RESULT_SUMMARY is on the thread."
+      ],
+      "textsHaveSecret": false,
+      "jsonHasSecret": false,
+      "hasSecret": false,
+      "hasResult": true,
+      "hasQuestion": false,
+      "hasResumeAnswer": false,
+      "hasMissingScope": false,
+      "hasSuspendedTools": false
+    },
+    "executeScopes": [
+      {
+        "mode": "soon",
+        "agentId": "a-spike",
+        "companyId": "c-spike",
+        "threadId": null,
+        "resumeSeen": false,
+        "suspendFn": "function",
+        "contextKeys": [
+          "mastra",
+          "memory",
+          "runId",
+          "requestContext",
+          "actor",
+          "workspace",
+          "browser",
+          "observe",
+          "writer",
+          "tracing",
+          "loggerVNext",
+          "metrics",
+          "tracingContext",
+          "abortSignal",
+          "background",
+          "agent",
+          "workflow"
+        ],
+        "agentKeys": [
+          "agentId",
+          "toolCallId",
+          "messages",
+          "getMessages",
+          "suspend",
+          "resumeData",
+          "suspendedToolRunId",
+          "suspendPayload",
+          "threadId",
+          "resourceId",
+          "outputWriter",
+          "flushMessages",
+          "isBackgroundTask"
+        ]
+      }
+    ],
+    "chunkTypes": [
+      "tool-call",
+      "background-task-started",
+      "background-task-running",
+      "text-delta",
+      "background-task-completed",
+      "tool-call",
+      "text-delta"
+    ]
+  },
+  "failed": {
+    "stream": "ended",
+    "modelSteps": [
+      "tool:runTask:{\"mode\":\"fail\"}",
+      "text:Started the task.",
+      "text:The task failed. I can retry it. No credentials in this notice."
+    ],
+    "unusedScript": [],
+    "failedHooks": 1,
+    "taskErrors": [
+      {
+        "status": "failed",
+        "message": "provider rejected token=sk-spike374-fixture-token",
+        "messageHasSecret": true,
+        "stackHasSecret": true
+      }
+    ],
+    "transcript": {
+      "count": 2,
+      "roles": [
+        "user",
+        "assistant"
+      ],
+      "texts": [
+        "Run the failing task.",
+        "Started the task.",
+        "The task failed. I can retry it. No credentials in this notice."
+      ],
+      "textsHaveSecret": false,
+      "jsonHasSecret": true,
+      "hasSecret": true,
+      "hasResult": false,
+      "hasQuestion": false,
+      "hasResumeAnswer": false,
+      "hasMissingScope": false,
+      "hasSuspendedTools": false
+    }
+  },
+  "needsInput": {
+    "stream": "ended",
+    "modelSteps": [
+      "tool:runTask:{\"mode\":\"ask\"}",
+      "text:I need a decision before I can continue.",
+      "unscripted"
+    ],
+    "suspendPayload": {
+      "question": "Which environment, prod or staging?"
+    },
+    "suspendedAt": "2026-11-29T19:57:41.332Z",
+    "staleResume": {
+      "threw": false,
+      "statusAfterStaleCall": "suspended",
+      "suspendedAtUnchanged": true
+    },
+    "afterResume": {
+      "status": "completed",
+      "result": {
+        "answer": {
+          "answer": "prod"
+        },
+        "continued": true
+      },
+      "secondResume": {
+        "threw": true,
+        "message": "Cannot resume task in status 'completed' (expected 'suspended')",
+        "statusCode": null
+      }
+    },
+    "transcript": {
+      "count": 2,
+      "roles": [
+        "user",
+        "assistant"
+      ],
+      "texts": [
+        "Ask which environment.",
+        "I need a decision before I can continue."
+      ],
+      "textsHaveSecret": false,
+      "jsonHasSecret": false,
+      "hasSecret": false,
+      "hasResult": false,
+      "hasQuestion": true,
+      "hasResumeAnswer": true,
+      "hasMissingScope": false,
+      "hasSuspendedTools": true
+    },
+    "execute": [
+      {
+        "mode": "ask",
+        "agentId": "a-spike",
+        "companyId": "c-spike",
+        "threadId": null,
+        "resumeSeen": false,
+        "suspendFn": "function",
+        "contextKeys": [
+          "mastra",
+          "memory",
+          "runId",
+          "requestContext",
+          "actor",
+          "workspace",
+          "browser",
+          "observe",
+          "writer",
+          "tracing",
+          "loggerVNext",
+          "metrics",
+          "tracingContext",
+          "abortSignal",
+          "background",
+          "agent",
+          "workflow"
+        ],
+        "agentKeys": [
+          "agentId",
+          "toolCallId",
+          "messages",
+          "getMessages",
+          "suspend",
+          "resumeData",
+          "suspendedToolRunId",
+          "suspendPayload",
+          "threadId",
+          "resourceId",
+          "outputWriter",
+          "flushMessages",
+          "isBackgroundTask"
+        ]
+      },
+      {
+        "mode": "ask",
+        "agentId": "a-spike",
+        "companyId": "c-spike",
+        "threadId": null,
+        "resumeSeen": true,
+        "suspendFn": "function",
+        "contextKeys": [
+          "mastra",
+          "memory",
+          "runId",
+          "requestContext",
+          "actor",
+          "workspace",
+          "browser",
+          "observe",
+          "writer",
+          "tracing",
+          "loggerVNext",
+          "metrics",
+          "tracingContext",
+          "abortSignal",
+          "background",
+          "agent",
+          "workflow"
+        ],
+        "agentKeys": [
+          "agentId",
+          "toolCallId",
+          "messages",
+          "getMessages",
+          "suspend",
+          "resumeData",
+          "suspendedToolRunId",
+          "suspendPayload",
+          "threadId",
+          "resourceId",
+          "outputWriter",
+          "flushMessages",
+          "isBackgroundTask"
+        ]
+      }
+    ]
+  },
+  "cancel": {
+    "streamAtCancel": "ended",
+    "taskId": "431c3be1-215a-431d-b0c6-edb313f14fe3",
+    "cancelHooks": 1,
+    "modelSteps": [
+      "tool:runTask:{\"mode\":\"hold\"}",
+      "text:Started the task."
+    ],
+    "stepsGrewAfterCancel": 0,
+    "transcript": {
+      "count": 2,
+      "roles": [
+        "user",
+        "assistant"
+      ],
+      "texts": [
+        "Start a task I will cancel.",
+        "Started the task."
+      ],
+      "textsHaveSecret": false,
+      "jsonHasSecret": false,
+      "hasSecret": false,
+      "hasResult": false,
+      "hasQuestion": false,
+      "hasResumeAnswer": false,
+      "hasMissingScope": false,
+      "hasSuspendedTools": false
+    }
+  },
+  "caps": {
+    "mastraPerOwnerConcurrency": 1,
+    "companyMaxConcurrentTasks": 2,
+    "companyMaxAttemptsPerTask": 2,
+    "sharedBudgetEnv": "TASK_RUNNER_MAX_CONCURRENT_RUNS",
+    "ownerStatuses": [
+      "pending",
+      "running"
+    ],
+    "enqueuedFirst": "pending",
+    "enqueuedSecond": "pending",
+    "byCall": {
+      "cap-1-1795982263977": "running",
+      "cap-2-1795982263980": "pending"
+    },
+    "mastraFailedStatus": "failed",
+    "ourSettleWhileBudgetRemains": "pending",
+    "enqueueHasRequestContext": false
+  },
+  "queueSignal": {
+    "threadId": "61fb3e8d-188a-44e3-93e3-dcd4da63e9f2",
+    "modelSteps": [
+      "text:Hello from the user turn.",
+      "tool:probeScope:{}",
+      "text:Woken without a stored scope.",
+      "tool:probeScope:{}",
+      "text:Woken with an explicit scope."
+    ],
+    "bareWake": [
+      {
+        "agentId": null,
+        "companyId": null,
+        "threadId": null,
+        "toolResult": {
+          "error": "missing_scope",
+          "message": "Chat-task tools need the chat request context (agentId + companyId). Nothing was read or written."
+        },
+        "threw": null
+      }
+    ],
+    "explicitRequestContextWake": [
+      {
+        "agentId": "a-spike",
+        "companyId": "c-spike",
+        "threadId": null,
+        "toolResult": {
+          "summary": "No open tasks.",
+          "count": 0,
+          "open": 0,
+          "tasks": []
+        },
+        "threw": null
+      }
+    ]
+  },
+  "tables": [
+    {
+      "table_schema": "public",
+      "table_name": "account"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "activity_log"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "agent_mail"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "agent_observability_events"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "agents"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "approvals"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "assistant_active_threads"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "assistant_thread_pins"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "chat_tasks"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "companies"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "company_computer_sessions"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "company_llm_providers"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "company_skills"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "cost_events"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "goals"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "heartbeat_runs"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "hitl_events"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "hitl_link_tokens"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "issues"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "llm_providers"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "projects"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "routines"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "session"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "user"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "vault_secrets"
+    },
+    {
+      "table_schema": "public",
+      "table_name": "verification"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_agent_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_agents"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_ai_spans"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_background_tasks"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_channel_config"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_channel_installations"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_dataset_items"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_dataset_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_datasets"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_experiment_results"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_experiments"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_favorites"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_mcp_client_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_mcp_clients"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_mcp_server_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_mcp_servers"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_memory_run_fences"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_messages"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_notifications"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_observational_memory"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_prompt_block_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_prompt_blocks"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_resources"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_schedule_triggers"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_schedules"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_scorer_definition_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_scorer_definitions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_scorers"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_skill_blobs"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_skill_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_skills"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_thread_state"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_threads"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_tool_provider_connections"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_workflow_definitions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_workflow_run_owners"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_workflow_snapshot"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_workspace_versions"
+    },
+    {
+      "table_schema": "spike374",
+      "table_name": "mastra_workspaces"
+    }
+  ],
+  "packageSymbols": {
+    "notifyAgentOnFinish": false,
+    "wokenRunsEndAfterTurn": false,
+    "resumeOptions": [
+      "onNoSlot"
+    ]
+  }
+}
