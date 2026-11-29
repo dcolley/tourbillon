@@ -58,7 +58,11 @@ function seed() {
   const agent = (id: string, companyId: string) => ({
     id, companyId, name: id, status: 'active', runtimeConfig: {},
   });
-  store.agents = [agent('agent-a1', 'company-a'), agent('agent-b1', 'company-b')];
+  store.agents = [
+    agent('agent-a1', 'company-a'),
+    agent('agent-a2', 'company-a'),
+    agent('agent-b1', 'company-b'),
+  ];
   store.heartbeatRuns = [
     { id: 'run-a', agentId: 'agent-a1', companyId: 'company-a', status: 'running' },
     { id: 'run-d', agentId: 'agent-b1', companyId: 'company-b', status: 'running' },
@@ -201,6 +205,27 @@ describe('#115 POST /api/issues/:id/interactions', () => {
     assert.equal(out.status, 'pending');
     assert.equal(store.activityLog.length, 1);
     assert.equal(store.activityLog[0].companyId, 'company-a');
+  });
+
+  it('a body agentId of another agent does not become the written actor', async () => {
+    const before = store.activityLog.length;
+    const res = await POST(
+      new NextRequest('http://internal.test:3002/api/issues/iss-a/interactions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${TOKEN_A()}`,
+        },
+        body: JSON.stringify({ ...BODY, agentId: 'agent-a2' }),
+      }),
+      { params: Promise.resolve({ issueId: 'iss-a' }) },
+    );
+    assert.equal(res.status, 201);
+    const json = (await res.json()) as Row;
+    assert.equal(json.requestedByAgentId, 'agent-a1');
+    const written = store.activityLog.slice(before);
+    assert.equal(written.length, 1);
+    assert.equal(written[0].actorId, 'agent-a1');
   });
 
   it('is denied without a token, and writes nothing', async () => {
