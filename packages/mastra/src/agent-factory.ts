@@ -50,6 +50,7 @@ import {
 import { getMastraInstance } from './mastra-instance';
 import { isMastraTracingEnabled } from '@tourbillon/shared';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
+import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { requireDatabaseUrl } from '@tourbillon/db/database-url';
 
 const globalForMastra = globalThis as unknown as {
@@ -394,6 +395,7 @@ export async function createAgentWithSkills(
     tools: tools as any,
     memory: await getAgentMemory(options?.companySettings ?? null, agentRecord.runtimeConfig as AgentRuntimeConfig),
     inputProcessors,
+    outputProcessors: [createSecretMessageRedactionProcessor()],
     ...(codeExecutionEnabled ? { workspace: buildCodeExecutionWorkspace() } : {}),
     ...(browser ? { browser } : {}),
     ...toMastraDefaultOptions(generationOptions),

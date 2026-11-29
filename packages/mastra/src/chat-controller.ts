@@ -36,6 +36,7 @@ import {
   toMastraDefaultOptions,
 } from './model-settings';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
+import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { getMastraInstance } from './mastra-instance';
 import { buildChatWorkspace } from './execution-workspace';
 import { getInternalApiUrl } from './tools/api-client';
@@ -412,6 +413,7 @@ export async function createChatAgentWithSkills(
       'chat',
     ),
     inputProcessors,
+    outputProcessors: [createSecretMessageRedactionProcessor()],
     ...toMastraDefaultOptions(generationOptions),
   });
 }
