@@ -2,7 +2,7 @@
  * UI-2b: browser client for the assistant sidebar API (UI-2 server, #155):
  *   GET   /api/assistant/agents
  *   GET   /api/assistant/threads?agentIds=a,b,…[&limit=]          (S306-S4: every agent's list, one request)
- *   GET   /api/assistant/agents/[agentId]/threads[?q=&limit=]
+ *   GET   /api/assistant/agents/[agentId]/threads[?q=&limit=&cursor=&open=]
  *   POST  /api/assistant/agents/[agentId]/threads            { title? }
  *   PATCH /api/assistant/agents/[agentId]/threads/[threadId] { title?, pinned?, read? }
  * `agentId` accepts the agent id or url key; the sidebar uses the url key (same as page URLs).
@@ -31,6 +31,12 @@ export interface AssistantThreadsResponse {
   threads: AssistantThread[];
   /** Thread to open when the agent is selected; null = start a new one. */
   initialThreadId: string | null;
+  /** #165: another page follows this one. Absent on older responses. */
+  hasMore?: boolean;
+  /** Pass back as `?cursor=` to load the following page. Null on the last page. */
+  nextCursor?: string | null;
+  /** The open or active thread when it was not on this page. */
+  openThread?: AssistantThread | null;
 }
 
 /** S306-S4: GET /api/assistant/threads?agentIds=… */
@@ -90,10 +96,12 @@ export function createAssistantSidebarApi(fetchImpl: typeof fetch = (...args) =>
       if (opts.limit) q.set('limit', String(opts.limit));
       return call<AssistantThreadsBatchResponse>(`/api/assistant/threads?${q.toString()}`);
     },
-    listThreads: (agentKey: string, opts: { q?: string; limit?: number } = {}) => {
+    listThreads: (agentKey: string, opts: { q?: string; limit?: number; cursor?: string; open?: string } = {}) => {
       const q = new URLSearchParams();
       if (opts.q) q.set('q', opts.q);
       if (opts.limit) q.set('limit', String(opts.limit));
+      if (opts.cursor) q.set('cursor', opts.cursor);
+      if (opts.open) q.set('open', opts.open);
       const qs = q.toString();
       return call<AssistantThreadsResponse>(`${agentPath(agentKey)}${qs ? `?${qs}` : ''}`);
     },

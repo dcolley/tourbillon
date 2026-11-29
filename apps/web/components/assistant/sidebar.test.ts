@@ -158,6 +158,16 @@ describe('UI-2b assistant sidebar view', () => {
     assert.match(out, /Paused/);
   });
 
+  it('the current agent shows the sidebar thread list; other agents do not', () => {
+    const list = React.createElement('div', { 'data-sidebar-thread-list': 'true' }, 'Show more');
+    const out = html(viewProps(baseState(), { currentAgentKey: 'ceo-key', threadList: list }).props);
+    assert.equal(out.match(/data-sidebar-thread-list/g)?.length, 1);
+    assert.match(out, /data-agent="ceo-key" data-current="true"[\s\S]*data-sidebar-thread-list/);
+    const engAt = out.indexOf('data-agent="eng-key"');
+    const listAt = out.indexOf('data-sidebar-thread-list');
+    assert.ok(listAt > 0 && listAt < engAt, 'the list sits with the current agent');
+  });
+
   it('agent links go to the agent path (its one conversation); plain clicks call back', () => {
     const { props, calls } = viewProps(baseState());
     const out = html(props);

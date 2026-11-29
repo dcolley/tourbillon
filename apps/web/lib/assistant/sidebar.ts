@@ -98,6 +98,11 @@ export interface AssistantThread {
   /** Last message time (falls back to thread creation), ISO string. */
   lastActivityAt: string | null;
   createdAt: string | null;
+  /**
+   * List order key (#165): thread `updatedAt`, else `createdAt`. Newest first. Optional on older
+   * fixtures; the rank falls back to `lastActivityAt`.
+   */
+  updatedAt?: string | null;
 }
 
 export interface AssistantTeam {
