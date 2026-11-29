@@ -38,6 +38,7 @@ export const WEB_ROOT = fileURLToPath(new URL('..', import.meta.url));
  */
 export const HARNESS_TEST_FILES = [
   'lib/auth/run-id-header-114.test.ts', // #114: run-id header never replaces the signed run
+  'lib/auth/issue-interactions-115.test.ts', // #115: requestConfirmation interactions route auth + tenancy
   'lib/chat-send-key.test.ts',
   'lib/harness/callback-chat.test.ts',
   'lib/harness/callback-gate.test.ts',
