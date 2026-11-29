@@ -357,6 +357,7 @@ describe('#342 concierge tasks-vs-issues glossary', () => {
       'pauseMyTask', 'prioritizeMyTask',
       'getInbox', 'getHeartbeatContext', 'getComments', 'updateIssue', 'createIssue',
       'createSubtask', 'getMessages', 'getSkill', 'listTools', 'getToolDetails',
+      'listMyHeartbeats', 'getHeartbeatLog',
       'taskRunner',
     ]);
     const names = new Set<string>();

@@ -2,6 +2,7 @@ import { createTool } from '@mastra/core/tools';
 import { CHECKOUT_EXPECTED_STATUSES } from '@tourbillon/shared';
 import { z } from 'zod';
 import { extractToolRuntimeContext, tracedAgentFetch } from './api-client';
+import { HEARTBEAT_LOG_TOOLS } from './heartbeat-log-tools';
 import { SKILL_TOOLS } from './skill-tools';
 import { TOOL_DISCOVERY_TOOLS } from './tool-discovery-tools';
 
@@ -475,6 +476,7 @@ export const CONTROL_PLANE_TOOLS = {
   getCommentsTool,
   updateIssueTool,
   searchTool,
+  ...HEARTBEAT_LOG_TOOLS,
   listWorkspaceFilesTool,
   readWorkspaceFileTool,
   writeWorkspaceFileTool,

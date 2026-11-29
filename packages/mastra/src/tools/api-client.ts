@@ -21,6 +21,11 @@ export interface HeartbeatRuntimeValues {
   requestingUserId?: string;
   requestingUserDisplayName?: string;
   agentRuntimeConfig?: AgentRuntimeConfig;
+  /**
+   * #343: set only by the dashboard chat request context (the concierge). Heartbeat and
+   * harness wakes leave it unset, so those callers stay on their own heartbeat runs.
+   */
+  concierge?: boolean;
 }
 
 export interface ToolRuntimeContext extends TraceContext {
@@ -30,6 +35,8 @@ export interface ToolRuntimeContext extends TraceContext {
   threadId?: string;
   requestingUserId?: string;
   requestingUserDisplayName?: string;
+  /** #343: true only for the dashboard-chat concierge request context. */
+  concierge?: boolean;
 }
 
 export function createHeartbeatRuntimeContext(
@@ -47,6 +54,7 @@ export function createHeartbeatRuntimeContext(
   if (values.threadId) requestContext.set('threadId', values.threadId);
   if (values.requestingUserId) requestContext.set('requestingUserId', values.requestingUserId);
   if (values.requestingUserDisplayName) requestContext.set('requestingUserDisplayName', values.requestingUserDisplayName);
+  if (values.concierge === true) requestContext.set('concierge', true);
   if (values.agentRuntimeConfig) {
     requestContext.set('agentRuntimeConfig', values.agentRuntimeConfig);
     // #100: every run (heartbeat, harness, chat) builds its context here, so the running
@@ -76,6 +84,7 @@ export function extractToolRuntimeContext(requestContext: unknown): ToolRuntimeC
       requestingUserId: asString(ctx.get('requestingUserId')),
       requestingUserDisplayName: asString(ctx.get('requestingUserDisplayName')),
       apiKey: asString(ctx.get('apiKey')),
+      concierge: asBoolean(ctx.get('concierge')),
     };
   }
 
@@ -92,7 +101,12 @@ export function extractToolRuntimeContext(requestContext: unknown): ToolRuntimeC
     requestingUserId: asString(value.requestingUserId),
     requestingUserDisplayName: asString(value.requestingUserDisplayName),
     apiKey: asString(value.apiKey),
+    concierge: asBoolean(value.concierge),
   };
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  return value === true ? true : undefined;
 }
 
 function asString(value: unknown): string | undefined {
