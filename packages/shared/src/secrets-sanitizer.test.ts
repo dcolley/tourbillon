@@ -71,6 +71,63 @@ describe('#100 secrets-sanitizer', () => {
     assert.ok(entries.some(([label, value]) => label === 'runtimeConfig.hitlyGate.apiKey' && value === 'hitly-fixture-key-0001'));
   });
 
+  it('redactAgentRuntimeSecrets redacts adapter credentials, sensitive headers, and hitlyGate.apiKey without mutating input', () => {
+    const row = {
+      name: 'RouteAgent',
+      runtimeConfig: {
+        heartbeat: { enabled: false },
+        hitlyGate: { apiKey: 'rt-hitly-gate-key-88d2', baseUrl: 'http://hitly.fixture.invalid' },
+      },
+      adapterConfig: {
+        harness: 'opencode',
+        mode: 'local',
+        apiToken: 'rt-adapter-token-7c2e91',
+        apiKey: 'rt-adapter-apikey-4b81aa',
+        sessionToken: 'rt-session-token-91e0c3',
+        password: 'rt-scalar-password-55af',
+        headers: {
+          Authorization: 'Bearer rt-auth-header-aa19',
+          'x-api-key': 'rt-x-api-key-header-c0de',
+          Accept: 'application/json',
+        },
+      },
+    };
+    const out = redactAgentRuntimeSecrets(row);
+    const json = JSON.stringify(out);
+    for (const secret of [
+      'rt-hitly-gate-key-88d2',
+      'rt-adapter-token-7c2e91',
+      'rt-adapter-apikey-4b81aa',
+      'rt-session-token-91e0c3',
+      'rt-scalar-password-55af',
+      'Bearer rt-auth-header-aa19',
+      'rt-x-api-key-header-c0de',
+    ]) {
+      assert.ok(!json.includes(secret), secret);
+    }
+    assert.equal(out.adapterConfig.harness, 'opencode');
+    assert.equal(out.adapterConfig.mode, 'local');
+    assert.equal(out.adapterConfig.apiToken, '[redacted]');
+    assert.equal(out.adapterConfig.apiKey, '[redacted]');
+    assert.equal(out.adapterConfig.sessionToken, '[redacted]');
+    assert.equal(out.adapterConfig.password, '[redacted]');
+    assert.deepEqual(out.adapterConfig.headers, {
+      Authorization: '[redacted]',
+      'x-api-key': '[redacted]',
+      Accept: 'application/json',
+    });
+    assert.equal(out.runtimeConfig.hitlyGate.apiKey, '[redacted]');
+    assert.equal(out.runtimeConfig.hitlyGate.baseUrl, 'http://hitly.fixture.invalid');
+    assert.equal(out.runtimeConfig.heartbeat.enabled, false);
+    assert.equal(row.adapterConfig.apiToken, 'rt-adapter-token-7c2e91');
+    assert.equal(row.adapterConfig.apiKey, 'rt-adapter-apikey-4b81aa');
+    assert.equal(row.adapterConfig.sessionToken, 'rt-session-token-91e0c3');
+    assert.equal(row.adapterConfig.password, 'rt-scalar-password-55af');
+    assert.equal(row.adapterConfig.headers.Authorization, 'Bearer rt-auth-header-aa19');
+    assert.equal(row.adapterConfig.headers['x-api-key'], 'rt-x-api-key-header-c0de');
+    assert.equal(row.runtimeConfig.hitlyGate.apiKey, 'rt-hitly-gate-key-88d2');
+  });
+
   it('scrubSecretValues replaces known values with [REDACTED:<key>] and skips short values', () => {
     const entries = collectSecretValueEntries({ ...agent.runtimeConfig, secrets: { ...agent.runtimeConfig.secrets, PIN: '1234' } });
     assert.ok(entries.every(([, v]) => v.length >= SECRET_VALUE_MIN_LENGTH));
