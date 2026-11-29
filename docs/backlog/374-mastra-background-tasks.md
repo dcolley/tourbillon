@@ -36,7 +36,7 @@ The status-only line is produced by the done payload and the empty detail on the
 
 ## The four proofs
 
-Raw output: `spikes/374-mastra-background-tasks/proof-output.json`, from `mastra-181-proof.test.ts` against local Postgres (`tourbillon_spike`, Mastra schema `spike374`). `@mastra/core` 1.81.0. `packageSymbols.notifyAgentOnFinish` and `wokenRunsEndAfterTurn` are false. `resumeOptions` is `["onNoSlot"]`.
+Raw output: `spikes/374-mastra-background-tasks/proof-output.json`, from `mastra-181-proof.test.ts` against local Postgres (`tourbillon_spike`, Mastra schema `spike374`). `@mastra/core` 1.81.0. The proof walks that package in-process (1,597 files; no external search binary). `notifyAgentOnFinish` and `wokenRunsEndAfterTurn` are absent. `TaskPayload` is present, so a walk that reads nothing fails the test. `resumeOptions` is `["onNoSlot"]`. The owner-cap snapshot polls until the two enqueued tasks are `running` and `pending`, up to 8 seconds, instead of one fixed delay.
 
 ### 1. Done result and one reply on an idle chat — not met
 

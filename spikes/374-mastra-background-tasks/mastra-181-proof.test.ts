@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +35,33 @@ type Step = { kind: 'text'; text: string } | { kind: 'tool'; name: string; input
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Read the installed package in-process. Skips nested node_modules directories, not the package root. */
+function scanPackage(root: string, needles: string[]): { filesRead: number; hits: Record<string, boolean> } {
+  const hits: Record<string, boolean> = Object.fromEntries(needles.map((needle) => [needle, false]));
+  let filesRead = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (!dir) break;
+    for (const name of readdirSync(dir)) {
+      if (name === 'node_modules') continue;
+      const file = path.join(dir, name);
+      const info = statSync(file);
+      if (info.isDirectory()) {
+        stack.push(file);
+        continue;
+      }
+      if (!/\.(?:js|mjs|cjs|ts)$/.test(name) && !name.endsWith('.d.ts')) continue;
+      filesRead += 1;
+      const text = readFileSync(file, 'utf8');
+      for (const needle of needles) {
+        if (!hits[needle] && text.includes(needle)) hits[needle] = true;
+      }
+    }
+  }
+  return { filesRead, hits };
 }
 
 function textChunks(text: string) {
@@ -589,10 +616,18 @@ test('Mastra 1.81 background tasks against Postgres', async () => {
         runId: `cap-run-2-${Date.now()}`,
         args: {},
       });
-      await sleep(400);
-      const listed = await mastra.backgroundTaskManager!.listTasks({ agentId: 'task-runner:company-spike' });
-      const statuses = listed.tasks.map((t) => t.status).sort();
-      const byCall = Object.fromEntries(listed.tasks.map((t) => [t.toolCallId, t.status]));
+      const capIds = new Set([first.task.toolCallId, second.task.toolCallId]);
+      let statuses: string[] = [];
+      let byCall: Record<string, string> = {};
+      const capDeadline = Date.now() + 8_000;
+      do {
+        const listed = await mastra.backgroundTaskManager!.listTasks({ agentId: 'task-runner:company-spike' });
+        const ours = listed.tasks.filter((t) => capIds.has(t.toolCallId));
+        statuses = ours.map((t) => t.status).sort();
+        byCall = Object.fromEntries(ours.map((t) => [t.toolCallId, t.status]));
+        if (statuses.includes('running') && statuses.includes('pending')) break;
+        await sleep(100);
+      } while (Date.now() < capDeadline);
       release();
       await sleep(500);
 
@@ -721,23 +756,17 @@ test('Mastra 1.81 background tasks against Postgres', async () => {
     );
     evidence.tables = tables.rows;
     const coreRoot = path.join(repo, 'packages/mastra/node_modules/@mastra/core');
-    const symbolPresent = (needle: string): boolean => {
-      try {
-        execFileSync('rg', ['-l', '--glob', '!**/node_modules/**', needle, coreRoot], { stdio: 'pipe' });
-        return true;
-      } catch (err) {
-        if ((err as { status?: number }).status === 1) return false;
-        throw err;
-      }
-    };
+    const scanned = scanPackage(coreRoot, ['notifyAgentOnFinish', 'wokenRunsEndAfterTurn', 'TaskPayload']);
     const typesDts = readFileSync(path.join(coreRoot, 'dist/background-tasks/types.d.ts'), 'utf8');
     const resumeBlock = typesDts.slice(
       typesDts.indexOf('export interface ResumeOptions'),
       typesDts.indexOf('export type TaskDateColumn'),
     );
     evidence.packageSymbols = {
-      notifyAgentOnFinish: symbolPresent('notifyAgentOnFinish'),
-      wokenRunsEndAfterTurn: symbolPresent('wokenRunsEndAfterTurn'),
+      filesRead: scanned.filesRead,
+      notifyAgentOnFinish: scanned.hits.notifyAgentOnFinish,
+      wokenRunsEndAfterTurn: scanned.hits.wokenRunsEndAfterTurn,
+      taskPayloadPositiveControl: scanned.hits.TaskPayload,
       resumeOptions: [...resumeBlock.matchAll(/^\s{4}(\w+)\??:/gm)].map((m) => m[1]),
     };
 
@@ -807,10 +836,14 @@ test('Mastra 1.81 background tasks against Postgres', async () => {
     );
 
     const symbols = evidence.packageSymbols as {
+      filesRead: number;
       notifyAgentOnFinish: boolean;
       wokenRunsEndAfterTurn: boolean;
+      taskPayloadPositiveControl: boolean;
       resumeOptions: string[];
     };
+    assert.ok(symbols.filesRead > 0, 'the package walk must read files under @mastra/core');
+    assert.equal(symbols.taskPayloadPositiveControl, true, 'TaskPayload must be found, or the absence checks are an empty walk');
     assert.equal(symbols.notifyAgentOnFinish, false);
     assert.equal(symbols.wokenRunsEndAfterTurn, false);
     assert.deepEqual(symbols.resumeOptions, ['onNoSlot']);

@@ -220,7 +220,7 @@
     "suspendPayload": {
       "question": "Which environment, prod or staging?"
     },
-    "suspendedAt": "2026-11-29T19:57:41.332Z",
+    "suspendedAt": "2026-11-29T20:28:21.270Z",
     "staleResume": {
       "threw": false,
       "statusAfterStaleCall": "suspended",
@@ -348,7 +348,7 @@
   },
   "cancel": {
     "streamAtCancel": "ended",
-    "taskId": "431c3be1-215a-431d-b0c6-edb313f14fe3",
+    "taskId": "5728c4b2-27f0-44e8-a633-98b967039c85",
     "cancelHooks": 1,
     "modelSteps": [
       "tool:runTask:{\"mode\":\"hold\"}",
@@ -387,15 +387,15 @@
     "enqueuedFirst": "pending",
     "enqueuedSecond": "pending",
     "byCall": {
-      "cap-1-1795982263977": "running",
-      "cap-2-1795982263980": "pending"
+      "cap-1-1795984103918": "running",
+      "cap-2-1795984103921": "pending"
     },
     "mastraFailedStatus": "failed",
     "ourSettleWhileBudgetRemains": "pending",
     "enqueueHasRequestContext": false
   },
   "queueSignal": {
-    "threadId": "61fb3e8d-188a-44e3-93e3-dcd4da63e9f2",
+    "threadId": "046cb405-9fc0-46e3-a6a4-c31002ffabc1",
     "modelSteps": [
       "text:Hello from the user turn.",
       "tool:probeScope:{}",
@@ -693,8 +693,10 @@
     }
   ],
   "packageSymbols": {
+    "filesRead": 1597,
     "notifyAgentOnFinish": false,
     "wokenRunsEndAfterTurn": false,
+    "taskPayloadPositiveControl": true,
     "resumeOptions": [
       "onNoSlot"
     ]
