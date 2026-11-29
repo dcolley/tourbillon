@@ -929,7 +929,7 @@ export async function setAgentActiveWithOutcome(
 
   // #119 B1: every active toggle (detail chip, list toggle, MCP set_agent_active, mobile
   // 'active' section) goes through here. Activating an archived agent would revive its run and
-  // chat tokens (agent-token-auth refuses only archived agents), so it is refused. Deactivating
+  // chat tokens (authenticateAgentToken refuses archived agents), so it is refused. Deactivating
   // an archived agent is a no-op: it is already not active, and writing 'paused' would
   // un-archive it one step short of active.
   if (agent.status === 'archived') {
@@ -974,7 +974,7 @@ export async function setAgentStatus(
   }
 
   // #119 B1 parity with setAgentActiveWithOutcome: un-archiving would revive the agent's run and
-  // chat tokens (agent-token-auth refuses only archived agents), so archived is terminal here.
+  // chat tokens (authenticateAgentToken refuses archived agents), so archived is terminal here.
   // Re-archiving an archived agent is a no-op.
   if (agent.status === 'archived') {
     if (status !== 'archived') {
@@ -993,6 +993,8 @@ export async function setAgentStatus(
     }
   }
 
+  // Status only. Pause and archive do not cancel an in-flight heartbeat — there is no
+  // stop-run path on this write. #120 still refuses an archived agent's run token.
   const [updated] = await db
     .update(agents)
     .set({ status, updatedAt: new Date() })
