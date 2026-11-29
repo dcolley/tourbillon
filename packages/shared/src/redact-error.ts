@@ -40,7 +40,7 @@ const SECRET_RULES: ReadonlyArray<RegExp> = [
   // F7: JWTs (three base64url segments; the header always starts with eyJ).
   /eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+/g,
   // F5: Bearer values.
-  /\bBearer\s+[A-Za-z0-9._~+\/=-]{8,}/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g,
   // F8: URL userinfo password (scheme://user:PASSWORD@host — the hostname may stay).
   /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]*:)[^\s@]+@/g,
   // F8 (truncation-safe): a clamped/truncated credential right after the user: colon
@@ -73,10 +73,6 @@ export function registerKnownSecrets(values: Iterable<string>): void {
 /** Test/host hook: forget all registered known-secret values. */
 export function clearKnownSecrets(): void {
   knownSecretValues = [];
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
