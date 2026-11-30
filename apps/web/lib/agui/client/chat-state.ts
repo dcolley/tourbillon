@@ -690,6 +690,112 @@ export function seedHistory(state: AgentChatState, history: readonly AgentChatIt
 
 const itemKey = (it: AgentChatItem) => `${it.kind}\u0000${it.id}`;
 
+function sameItemRefs(a: readonly AgentChatItem[], b: readonly AgentChatItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameWidgetSend(
+  a: { phase: WidgetSendPhase; attempts: number } | undefined,
+  b: { phase: WidgetSendPhase; attempts: number } | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.phase === b.phase && a.attempts === b.attempts;
+}
+
+/**
+ * #373: a freshly parsed history row is the same transcript row when every field matches.
+ * The merge then keeps the object already on screen so a no-op poll does not re-render it.
+ */
+/** TB-364 x #373 (gate §6): MessageFailure equality for the poll-merge comparator — a marker
+ *  update (attempts, technical, fromServer…) must not be swallowed by reuseShownItem. */
+function messageFailureEqual(a: MessageFailure | undefined, b: MessageFailure | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.category === b.category &&
+    a.retryable === b.retryable &&
+    a.retryAfterMs === b.retryAfterMs &&
+    a.technical === b.technical &&
+    a.partial === b.partial &&
+    a.toolRan === b.toolRan &&
+    a.longWaitMs === b.longWaitMs &&
+    a.fromServer === b.fromServer &&
+    a.friendly.title === b.friendly.title &&
+    a.friendly.hint === b.friendly.hint
+  );
+}
+
+function chatItemEqual(a: AgentChatItem, b: AgentChatItem): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.id !== b.id || a.at !== b.at) return false;
+  switch (a.kind) {
+    case 'user':
+      // TB-364 x #373 (gate §6): the retry-queue fields are part of item equality — a row whose
+      // failure/attempts/nextRetryAt/clientMessageId changed must be treated as CHANGED.
+      return (
+        b.kind === 'user' &&
+        a.text === b.text &&
+        a.mode === b.mode &&
+        a.delivery === b.delivery &&
+        a.clientMessageId === b.clientMessageId &&
+        a.attempts === b.attempts &&
+        a.nextRetryAt === b.nextRetryAt &&
+        messageFailureEqual(a.failure, b.failure)
+      );
+    case 'assistant':
+      // A36: the incomplete marker is user-visible — it participates in equality.
+      return b.kind === 'assistant' && a.text === b.text && a.streaming === b.streaming && a.partial === b.partial;
+    case 'reasoning':
+      return b.kind === 'reasoning' && a.text === b.text && a.streaming === b.streaming;
+    case 'notice':
+      return (
+        b.kind === 'notice' &&
+        a.noticeKind === b.noticeKind &&
+        a.stage === b.stage &&
+        a.text === b.text &&
+        a.technical === b.technical &&
+        a.detailsOpen === b.detailsOpen &&
+        a.taskId === b.taskId &&
+        a.runId === b.runId
+      );
+    case 'tool':
+      return (
+        b.kind === 'tool' &&
+        a.name === b.name &&
+        a.argsText === b.argsText &&
+        a.status === b.status &&
+        a.result === b.result &&
+        a.parentMessageId === b.parentMessageId &&
+        sameWidgetSend(a.widgetSend, b.widgetSend)
+      );
+    default:
+      return false;
+  }
+}
+
+/** Prefer the row already shown when the parsed copy has the same contents. */
+function reuseShownItem(shown: AgentChatItem | undefined, chosen: AgentChatItem): AgentChatItem {
+  if (!shown || shown === chosen) return chosen;
+  return chatItemEqual(shown, chosen) ? shown : chosen;
+}
+
+/**
+ * Pager object for a history merge. Once a cursor is shown, the page's pager is ignored (the
+ * original rule). Before that, an unchanged pager keeps the same object.
+ */
+function historyAfterPage(
+  current: TranscriptHistoryState,
+  pager: { hasMore: boolean; cursor: string | null },
+): TranscriptHistoryState {
+  if (current.cursor !== null) return current;
+  if (current.hasMore === pager.hasMore && current.cursor === pager.cursor) return current;
+  return { hasMore: pager.hasMore, cursor: pager.cursor, loading: current.loading };
+}
+
 /** CHAT-PAGE-1 (B1): `state.storedUserIds` plus the user messages of `history` (same set when none are new). */
 function withStoredUserIds(state: AgentChatState, history: readonly AgentChatItem[]): ReadonlySet<string> | undefined {
   const prev = state.storedUserIds;
@@ -731,6 +837,9 @@ export function releaseParkedWidgets(state: AgentChatState): AgentChatState {
  * with the same text). Only this client's own sends are matched by text: a user message shown from the
  * store (`storedUserIds`, e.g. an older page not in `history`) is never replaced (CHAT-PAGE-1 B1). Unlike `seedHistory` (chat opening, nothing shown yet), newer persisted messages
  * land after the ones already shown, not before them.
+ *
+ * #373: when the parsed page has the same ids, order and contents as what is already shown, this
+ * returns `state` (and the same item objects). The 4s notice poll then does not notify subscribers.
  */
 export function mergeHistory(state: AgentChatState, history: readonly AgentChatItem[]): AgentChatState {
   if (history.length === 0) return state;
@@ -787,14 +896,23 @@ export function mergeHistory(state: AgentChatState, history: readonly AgentChatI
     rest.push(it);
   }
   // The stored copy wins, except a tool call without a stored result that this client shows waiting
-  // (approval, card) or finished: that state is newer than the store's.
+  // (approval, card) or finished: that state is newer than the store's. A parsed row whose contents
+  // match the row already shown keeps that object (#373).
   const shown = new Map(state.items.map((it) => [itemKey(it), it] as const));
   const merged = history.map((it) => {
     const mine = shown.get(itemKey(it));
-    if (it.kind !== 'tool' || mine?.kind !== 'tool' || it.result !== undefined) return it;
-    return mine.status === 'running' || mine.status === 'streaming_args' ? it : mine;
+    const chosen: AgentChatItem =
+      it.kind === 'tool' && mine?.kind === 'tool' && it.result === undefined
+        ? mine.status === 'running' || mine.status === 'streaming_args'
+          ? it
+          : mine
+        : it;
+    return reuseShownItem(mine, chosen);
   });
-  return { ...state, items: [...merged, ...rest], storedUserIds: withStoredUserIds(state, history) };
+  const items = [...merged, ...rest];
+  const storedUserIds = withStoredUserIds(state, history);
+  if (storedUserIds === state.storedUserIds && sameItemRefs(items, state.items)) return state;
+  return { ...state, items, storedUserIds };
 }
 
 /**
@@ -821,17 +939,29 @@ export function mergeHistoryPage(
     };
   }
   const merged = mergeHistory(state, page);
-  const history =
-    state.history.cursor === null
-      ? { hasMore: pager.hasMore, cursor: pager.cursor, loading: state.history.loading }
-      : state.history;
-  if (at <= 0) return { ...merged, history };
+  const history = historyAfterPage(state.history, pager);
+  if (at <= 0) {
+    // #373: an unchanged page must not allocate a new state (the idle notice poll).
+    if (merged === state && history === state.history) return state;
+    if (history === state.history) return merged;
+    return { ...merged, history };
+  }
   // mergeHistory gives [page…, rest…]; what was shown before the page's oldest item moves back in front.
   const before = new Set(state.items.slice(0, at));
   const rest = merged.items.slice(page.length);
   const older = rest.filter((it) => before.has(it));
   const after = rest.filter((it) => !before.has(it));
-  return { ...merged, items: [...older, ...merged.items.slice(0, page.length), ...after], history };
+  const rebuilt = [...older, ...merged.items.slice(0, page.length), ...after];
+  // mergeHistory lists the page first, then older rows. Putting those rows back in front allocates
+  // an array even when every object is the one already shown; keep that array.
+  const items = sameItemRefs(rebuilt, state.items)
+    ? state.items
+    : sameItemRefs(rebuilt, merged.items)
+      ? merged.items
+      : rebuilt;
+  if (items === state.items && history === state.history && merged.storedUserIds === state.storedUserIds) return state;
+  if (items === merged.items && history === state.history) return merged;
+  return { ...merged, items, history };
 }
 
 /**

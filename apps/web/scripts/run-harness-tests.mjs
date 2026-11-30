@@ -67,6 +67,16 @@ export const HARNESS_TEST_FILES = [
   'components/assistant/agent-chat-failure-ui-364.test.ts', // M63 killer (FailureBlock view pass)
   'lib/agui/client/agent-chat-client-retry-364.test.ts', // M67 killer (control() friendly banner)
   'app/api/agui/agui-route.test.ts', // #364 server route suite (marker/SSE machine fields)
+  // #373: no-op history/DM polls keep referential identity; typing does not re-render the transcript.
+  'lib/agui/client/chat-history-identity.test.ts',
+  'components/assistant/agent-dms-poll-identity.test.ts',
+  'components/assistant/agent-chat-typing-render.test.ts',
+  // #373 hold: send-key / stopping pins, the live composer, the DM hook, and keystroke latency.
+  'components/assistant/agent-chat-send-key.test.ts',
+  'components/assistant/agent-chat-stopping-silent.test.ts',
+  'components/assistant/agent-chat-composer-live.test.ts',
+  'components/assistant/agent-dms-hook-identity.test.ts',
+  'components/assistant/agent-chat-keystroke-latency.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';

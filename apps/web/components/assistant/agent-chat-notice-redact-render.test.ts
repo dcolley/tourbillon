@@ -261,6 +261,34 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assert.ok(!/Tell the human/.test(html), 'view strips directives from item.text');
   });
 
+  it('M30: ItemView redacts an unredacted technical fixture (#371)', () => {
+    // Straight into the notice item ItemView renders. Not storedFromPayload / chatItemsFromStoredMessages:
+    // those redact `technical` before the view, so dropping redactErrorText(item.technical) stays green.
+    const secret = F.sk;
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AgentChatView,
+        viewProps({
+          items: [
+            {
+              kind: 'notice',
+              id: 'n-m30-technical',
+              noticeKind: 'task-progress',
+              stage: 'failed',
+              text: 'Background task FAILED: worker died.',
+              technical: `connect failed Authorization: Bearer ${secret}`,
+              detailsOpen: true,
+            },
+          ],
+        }),
+      ),
+    );
+    const body = html.match(/<[^>]*data-error-details(?!-toggle)[^>]*>[\s\S]*?<\/[^>]+>/)?.[0] ?? '';
+    assert.ok(body, 'the open toggle renders item.technical');
+    assert.ok(body.includes('[redacted]'), 'rendered technical is redacted');
+    assert.ok(!html.includes(secret), 'the raw secret is absent from the rendered output');
+  });
+
   it('M5b: case notice re-redacts and strips item.technical in the open toggle', () => {
     // TB-370-FIX1 (audit N6/M64/A42): the RAW notice item is built STRAIGHT here — NOT via
     // chatItemsFromStoredMessages / taskProgressNoticeItem (those clean item.technical before
@@ -296,6 +324,8 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assert.ok(body.includes('Credential was'), 'the honest sentence around the secret survives');
   });
 });
+
+
 /* TB-370-FIX3 (gate d893892 MUST-4 / M73): single-redactor SOURCE PIN. The web module must
  * stay the pure re-export of the shared redactor — a second local body (rule regexes /
  * replacement logic) is the M73 regression that needs a CI-run kill. Comment lines are
