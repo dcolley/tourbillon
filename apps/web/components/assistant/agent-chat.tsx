@@ -118,11 +118,42 @@ interface WidgetHandlers {
 }
 
 /**
+ * #373: optional render probe. Production omits it. Tests pass a stable object and count calls
+ * to prove a keystroke does not render the transcript, its rows, or the markdown parser.
+ */
+export interface AssistantRenderProbe {
+  agent?: () => void;
+  transcript?: () => void;
+  item?: () => void;
+  markdown?: () => void;
+}
+
+/**
  * CHAT-2: assistant text renders as markdown (message-markdown.tsx: code blocks and tables with copy
  * controls, no raw HTML). Plain tool calls render as tool-state cards (tool-state-card.tsx); tool
  * calls with a registered widget still go through the widget registry.
+ *
+ * #373: memoised on the row object and the widget handlers (not the handlers object). A parent
+ * re-render that keeps those references does not re-parse the row.
  */
-function ItemView({ item, widgets }: { item: AgentChatItem; widgets: WidgetHandlers }) {
+interface ItemViewProps {
+  item: AgentChatItem;
+  widgets: WidgetHandlers;
+  renderProbe?: AssistantRenderProbe;
+}
+
+function itemViewPropsEqual(prev: ItemViewProps, next: ItemViewProps): boolean {
+  return (
+    prev.item === next.item &&
+    prev.widgets.registry === next.widgets.registry &&
+    prev.widgets.onWidgetAnswer === next.widgets.onWidgetAnswer &&
+    prev.widgets.onWidgetDismiss === next.widgets.onWidgetDismiss &&
+    prev.renderProbe === next.renderProbe
+  );
+}
+
+const ItemView = React.memo(function ItemView({ item, widgets, renderProbe }: ItemViewProps) {
+  renderProbe?.item?.();
   switch (item.kind) {
     case 'user':
       return (
@@ -139,7 +170,7 @@ function ItemView({ item, widgets }: { item: AgentChatItem; widgets: WidgetHandl
     case 'assistant':
       return (
         <div className="text-sm" data-item="assistant" data-streaming={item.streaming ? 'true' : 'false'}>
-          <ChatMarkdown text={item.text} />
+          <ChatMarkdown text={item.text} onRender={renderProbe?.markdown} />
         </div>
       );
     case 'reasoning':
@@ -215,7 +246,7 @@ function ItemView({ item, widgets }: { item: AgentChatItem; widgets: WidgetHandl
       );
     }
   }
-}
+}, itemViewPropsEqual);
 
 export interface AgentChatViewProps {
   phase: AgentChatPhase;
@@ -274,6 +305,13 @@ export interface AgentChatViewProps {
   /** CHAT-PAGE-1: false once the user scrolled up; shows Jump to latest (with `onJumpToLatest`). */
   pinned?: boolean;
   onJumpToLatest?: () => void;
+  /**
+   * #373: when set, replaces the built-in composer. The live chat passes a composer that owns the
+   * draft, so keystrokes do not re-render this view. Tests omit it and drive `draft` / `onDraftChange`.
+   */
+  composer?: React.ReactNode;
+  /** #373: test-only render probe. Omitted in production. */
+  renderProbe?: AssistantRenderProbe;
 }
 
 function cardLabel(argsText: string | undefined, args?: unknown): string | undefined {
@@ -414,7 +452,7 @@ function PendingTool({ tool, onDecision }: { tool: PendingToolDecision; onDecisi
  * The chip keeps the message to one line; expanding peeks the body inline, and "Open conversation"
  * opens the conversation modal on this message.
  */
-export function DmChatChip({
+export const DmChatChip = React.memo(function DmChatChip({
   mail,
   agentId,
   onOpenDm,
@@ -450,32 +488,61 @@ export function DmChatChip({
       </details>
     </div>
   );
+});
+
+interface ChatTranscriptProps {
+  state: AgentChatState;
+  registry: WidgetRegistry;
+  onWidgetAnswer?: AgentChatViewProps['onWidgetAnswer'];
+  onWidgetDismiss?: AgentChatViewProps['onWidgetDismiss'];
+  onToolDecision: AgentChatViewProps['onToolDecision'];
+  assistantFooter?: AgentChatViewProps['assistantFooter'];
+  agentId?: string;
+  dms?: readonly AgentDm[];
+  dmThreadStartedAt?: number | null;
+  onOpenDm?: AgentChatViewProps['onOpenDm'];
+  onLoadPrevious?: () => void;
+  scrollRef?: React.Ref<HTMLDivElement>;
+  onScroll?: () => void;
+  pinned?: boolean;
+  onJumpToLatest?: () => void;
+  renderProbe?: AssistantRenderProbe;
 }
 
-/** Stateless view (tested with react-dom/server). */
-export function AgentChatView(props: AgentChatViewProps) {
-  const { phase, setupError, state, draft, scrollRef } = props;
-  if (phase === 'connecting') {
-    return <p className="p-6 text-sm text-muted-foreground">Opening chat…</p>;
-  }
-  if (phase === 'error') {
-    return (
-      <p role="alert" className="p-6 text-sm text-destructive">
-        {setupError ?? 'Could not open the chat'}
-      </p>
-    );
-  }
+function transcriptPropsEqual(prev: ChatTranscriptProps, next: ChatTranscriptProps): boolean {
+  return (
+    prev.state === next.state &&
+    prev.registry === next.registry &&
+    prev.onWidgetAnswer === next.onWidgetAnswer &&
+    prev.onWidgetDismiss === next.onWidgetDismiss &&
+    prev.onToolDecision === next.onToolDecision &&
+    prev.assistantFooter === next.assistantFooter &&
+    prev.agentId === next.agentId &&
+    prev.dms === next.dms &&
+    prev.dmThreadStartedAt === next.dmThreadStartedAt &&
+    prev.onOpenDm === next.onOpenDm &&
+    prev.onLoadPrevious === next.onLoadPrevious &&
+    prev.scrollRef === next.scrollRef &&
+    prev.onScroll === next.onScroll &&
+    prev.pinned === next.pinned &&
+    prev.onJumpToLatest === next.onJumpToLatest &&
+    prev.renderProbe === next.renderProbe
+  );
+}
+
+/**
+ * The message list. Memoised so a composer keystroke (draft is not a prop) does not rebuild rows
+ * or re-parse markdown (#373). No hooks: tree-walk tests call this function directly.
+ */
+const ChatTranscript = React.memo(function ChatTranscript(props: ChatTranscriptProps) {
+  props.renderProbe?.transcript?.();
   const widgets: WidgetHandlers = {
-    registry: props.registry ?? assistantWidgetRegistry,
+    registry: props.registry,
     onWidgetAnswer: props.onWidgetAnswer,
     onWidgetDismiss: props.onWidgetDismiss,
   };
+  const { state } = props;
   const runOpen = state.status !== 'idle';
-  // CHAT-SEND-KEY: the host may hold the preference (the container reads it from localStorage);
-  // without it the view keeps today's binding, Enter sends.
-  const sendKeyMode = props.sendKeyMode ?? DEFAULT_CHAT_SEND_KEY_MODE;
-  const parked = parkedCard(state, widgets.registry);
-  const canSend = draft.trim().length > 0 && state.status !== 'stopping';
   const footers = props.assistantFooter ? feedbackTargets(state.items, runOpen) : null;
   // DM-2: merge the agent's DMs into the transcript rows by timestamp (display only — chips are not
   // model context and never join a message sent to the model). Keys and order are stable across polls.
@@ -485,19 +552,9 @@ export function AgentChatView(props: AgentChatViewProps) {
       : [];
   const rows = mergeDmTranscriptTimeline(state.items, chips);
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-agent-chat data-status={state.status}>
-      {props.dmActivity || props.chatMenu || props.avatar ? (
-        <div className="flex min-h-9 items-center gap-2 border-b px-4 py-1" data-chat-chrome>
-          {props.avatar ? (
-            <AgentAvatar name={props.agentName ?? 'Agent'} config={props.avatar} size="row" />
-          ) : null}
-          <div className="min-w-0 flex-1">{props.dmActivity ?? null}</div>
-          {props.chatMenu ?? null}
-        </div>
-      ) : null}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        ref={scrollRef}
+        ref={props.scrollRef}
         onScroll={props.onScroll}
         className="relative flex-1 space-y-3 overflow-y-auto p-4"
         aria-live="polite"
@@ -525,7 +582,7 @@ export function AgentChatView(props: AgentChatViewProps) {
           const footerFor = footers?.get(row.item.id);
           return (
             <React.Fragment key={row.key}>
-              <ItemView item={row.item} widgets={widgets} />
+              <ItemView item={row.item} widgets={widgets} renderProbe={props.renderProbe} />
               {footerFor && props.assistantFooter?.(footerFor)}
             </React.Fragment>
           );
@@ -543,7 +600,197 @@ export function AgentChatView(props: AgentChatViewProps) {
           </Button>
         </div>
       ) : null}
+    </div>
+  );
+}, transcriptPropsEqual);
+
+interface ComposerFormProps {
+  state: AgentChatState;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onSend: () => void;
+  onSteer: () => void;
+  onStop: () => void;
+  sendKeyMode: ChatSendKeyMode;
+  registry: WidgetRegistry;
+  modelPicker?: React.ReactNode;
+  contextChip?: OpenInChatContext | null;
+  onRemoveContext?: () => void;
+}
+
+/**
+ * The composer markup. A plain function (no hooks) so AgentChatView can inline it: send-key tests
+ * walk the element tree and expect the textarea as a child, not behind a component boundary.
+ */
+function composerForm(props: ComposerFormProps): React.ReactElement {
+  const { state, draft, sendKeyMode } = props;
+  const runOpen = state.status !== 'idle';
+  const parked = parkedCard(state, props.registry);
+  const canSend = draft.trim().length > 0 && state.status !== 'stopping';
+  return (
+    <form
+      className="flex flex-col gap-2 border-t p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (canSend) props.onSend();
+      }}
+    >
+      {props.contextChip ? <ContextChip context={props.contextChip} onRemove={props.onRemoveContext} /> : null}
+      <textarea
+        aria-label="Message"
+        className="min-h-16 w-full resize-none rounded-md border bg-transparent p-2 text-sm"
+        value={draft}
+        onChange={(e) => props.onDraftChange(e.target.value)}
+        placeholder={runOpen ? 'Send a follow-up or steer the reply' : 'Message the agent'}
+        onKeyDown={(e) => {
+          // CHAT-SEND-KEY: one shared helper decides send / newline for every composer.
+          const gesture = resolveSendKeyGesture(e, { mode: sendKeyMode, runOpen });
+          if (!gesture) return;
+          // S296-S4: the send chord is always swallowed, even when there is nothing to send
+          // (empty draft / stopping) - no stray newline; the send itself still needs content.
+          e.preventDefault();
+          // S301-S3 (Refs #301, PM decision): while `stopping` the swallowed press stays SILENT -
+          // no second send/steer, no toast, no composer "stopping" hint. Pinned by
+          // agent-chat-stopping-silent.test.ts; do not add press feedback here.
+          if (!canSend) return;
+          if (gesture === 'steer') props.onSteer();
+          else props.onSend();
+        }}
+      />
+      <div className="flex items-center gap-2">
+        {props.modelPicker ? <div data-composer-model-picker>{props.modelPicker}</div> : null}
+        <span
+          className="text-xs text-muted-foreground"
+          data-run-status
+          data-parked={parked ? 'true' : undefined}
+          data-reconnecting={state.reconnecting ? 'true' : undefined}
+        >
+          {parked && state.status === 'idle'
+            ? 'Waiting for your answer'
+            : state.reconnecting
+              ? 'Reconnecting…'
+              : STATUS_LABEL[state.status]}
+        </span>
+        <span className="text-xs text-muted-foreground" data-send-key-hint data-send-key-mode={sendKeyMode}>
+          {chatSendKeyHint(sendKeyMode, { running: runOpen })}
+        </span>
+        <div className="flex-1" />
+        {runOpen && (
+          <>
+            <Button type="button" size="sm" variant="outline" disabled={!canSend} onClick={props.onSteer}>
+              Steer
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={state.status === 'stopping'} onClick={props.onStop}>
+              Stop
+            </Button>
+          </>
+        )}
+        <Button type="submit" size="sm" disabled={!canSend}>
+          {runOpen ? 'Follow up' : 'Send'}
+        </Button>
       </div>
+    </form>
+  );
+}
+
+type DraftDelivery = Promise<AgentChatResult | undefined> | AgentChatResult | undefined;
+
+export interface ChatComposerHandle {
+  clear: () => void;
+}
+
+/**
+ * #373: the live composer's draft lives here, not in the transcript parent. Keystrokes re-render
+ * only this component. A refused send puts the text back when the box is still empty.
+ */
+const IsolatedChatComposer = React.forwardRef<
+  ChatComposerHandle,
+  {
+    state: AgentChatState;
+    sendKeyMode: ChatSendKeyMode;
+    registry: WidgetRegistry;
+    onSend: (text: string) => DraftDelivery;
+    onSteer: (text: string) => DraftDelivery;
+    onStop: () => void;
+    modelPicker?: React.ReactNode;
+    contextChip?: OpenInChatContext | null;
+    onRemoveContext?: () => void;
+  }
+>(function IsolatedChatComposer(props, ref) {
+  const [draft, setDraft] = React.useState('');
+  React.useImperativeHandle(ref, () => ({ clear: () => setDraft('') }), []);
+  const fire = (kind: 'send' | 'steer') => {
+    const text = draft;
+    if (!text.trim() || props.state.status === 'stopping') return;
+    const pending = (kind === 'steer' ? props.onSteer : props.onSend)(text);
+    if (!pending) return;
+    setDraft('');
+    void Promise.resolve(pending).then((r) => {
+      if (r && r.ok === false) setDraft((current) => (current === '' ? text : current));
+    });
+  };
+  return composerForm({
+    state: props.state,
+    draft,
+    onDraftChange: setDraft,
+    onSend: () => fire('send'),
+    onSteer: () => fire('steer'),
+    onStop: props.onStop,
+    sendKeyMode: props.sendKeyMode,
+    registry: props.registry,
+    modelPicker: props.modelPicker,
+    contextChip: props.contextChip,
+    onRemoveContext: props.onRemoveContext,
+  });
+});
+
+/** Stateless view (tested with react-dom/server). */
+export function AgentChatView(props: AgentChatViewProps) {
+  const { phase, setupError, state, draft, scrollRef } = props;
+  if (phase === 'connecting') {
+    return <p className="p-6 text-sm text-muted-foreground">Opening chat…</p>;
+  }
+  if (phase === 'error') {
+    return (
+      <p role="alert" className="p-6 text-sm text-destructive">
+        {setupError ?? 'Could not open the chat'}
+      </p>
+    );
+  }
+  const registry = props.registry ?? assistantWidgetRegistry;
+  // CHAT-SEND-KEY: the host may hold the preference (the container reads it from localStorage);
+  // without it the view keeps today's binding, Enter sends.
+  const sendKeyMode = props.sendKeyMode ?? DEFAULT_CHAT_SEND_KEY_MODE;
+  const parked = parkedCard(state, registry);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-agent-chat data-status={state.status}>
+      {props.dmActivity || props.chatMenu || props.avatar ? (
+        <div className="flex min-h-9 items-center gap-2 border-b px-4 py-1" data-chat-chrome>
+          {props.avatar ? (
+            <AgentAvatar name={props.agentName ?? 'Agent'} config={props.avatar} size="row" />
+          ) : null}
+          <div className="min-w-0 flex-1">{props.dmActivity ?? null}</div>
+          {props.chatMenu ?? null}
+        </div>
+      ) : null}
+      <ChatTranscript
+        state={state}
+        registry={registry}
+        onWidgetAnswer={props.onWidgetAnswer}
+        onWidgetDismiss={props.onWidgetDismiss}
+        onToolDecision={props.onToolDecision}
+        assistantFooter={props.assistantFooter}
+        agentId={props.agentId}
+        dms={props.dms}
+        dmThreadStartedAt={props.dmThreadStartedAt}
+        onOpenDm={props.onOpenDm}
+        onLoadPrevious={props.onLoadPrevious}
+        scrollRef={scrollRef}
+        onScroll={props.onScroll}
+        pinned={props.pinned}
+        onJumpToLatest={props.onJumpToLatest}
+        renderProbe={props.renderProbe}
+      />
       {parked && <ParkedNotice parked={parked} state={state} props={props} />}
       {state.error && !state.reconnecting && (
         <div role="alert" className="mx-4 flex items-center justify-between gap-2 rounded-md border border-destructive/40 p-2 text-sm" data-error={state.error.kind}>
@@ -553,68 +800,20 @@ export function AgentChatView(props: AgentChatViewProps) {
           </Button>
         </div>
       )}
-      <form
-        className="flex flex-col gap-2 border-t p-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (canSend) props.onSend();
-        }}
-      >
-        {props.contextChip ? <ContextChip context={props.contextChip} onRemove={props.onRemoveContext} /> : null}
-        <textarea
-          aria-label="Message"
-          className="min-h-16 w-full resize-none rounded-md border bg-transparent p-2 text-sm"
-          value={draft}
-          onChange={(e) => props.onDraftChange(e.target.value)}
-          placeholder={runOpen ? 'Send a follow-up or steer the reply' : 'Message the agent'}
-          onKeyDown={(e) => {
-            // CHAT-SEND-KEY: one shared helper decides send / newline for every composer.
-            const gesture = resolveSendKeyGesture(e, { mode: sendKeyMode, runOpen });
-            if (!gesture) return;
-            // S296-S4: the send chord is always swallowed, even when there is nothing to send
-            // (empty draft / stopping) - no stray newline; the send itself still needs content.
-            e.preventDefault();
-            // S301-S3 (Refs #301, PM decision): while `stopping` the swallowed press stays SILENT -
-            // no second send/steer, no toast, no composer "stopping" hint. Pinned by
-            // agent-chat-stopping-silent.test.ts; do not add press feedback here.
-            if (!canSend) return;
-            if (gesture === 'steer') props.onSteer();
-            else props.onSend();
-          }}
-        />
-        <div className="flex items-center gap-2">
-          {props.modelPicker ? <div data-composer-model-picker>{props.modelPicker}</div> : null}
-          <span
-            className="text-xs text-muted-foreground"
-            data-run-status
-            data-parked={parked ? 'true' : undefined}
-            data-reconnecting={state.reconnecting ? 'true' : undefined}
-          >
-            {parked && state.status === 'idle'
-              ? 'Waiting for your answer'
-              : state.reconnecting
-                ? 'Reconnecting…'
-                : STATUS_LABEL[state.status]}
-          </span>
-          <span className="text-xs text-muted-foreground" data-send-key-hint data-send-key-mode={sendKeyMode}>
-            {chatSendKeyHint(sendKeyMode, { running: runOpen })}
-          </span>
-          <div className="flex-1" />
-          {runOpen && (
-            <>
-              <Button type="button" size="sm" variant="outline" disabled={!canSend} onClick={props.onSteer}>
-                Steer
-              </Button>
-              <Button type="button" size="sm" variant="outline" disabled={state.status === 'stopping'} onClick={props.onStop}>
-                Stop
-              </Button>
-            </>
-          )}
-          <Button type="submit" size="sm" disabled={!canSend}>
-            {runOpen ? 'Follow up' : 'Send'}
-          </Button>
-        </div>
-      </form>
+      {props.composer ??
+        composerForm({
+          state,
+          draft,
+          onDraftChange: props.onDraftChange,
+          onSend: props.onSend,
+          onSteer: props.onSteer,
+          onStop: props.onStop,
+          sendKeyMode,
+          registry,
+          modelPicker: props.modelPicker,
+          contextChip: props.contextChip,
+          onRemoveContext: props.onRemoveContext,
+        })}
     </div>
   );
 }
@@ -649,10 +848,12 @@ function threadStartMs(thread: { threadId: string; threadCreatedAt?: string }): 
 
 /**
  * @internal TEST SEAM ONLY — S302-S1 (Refs #302). Not part of the module's public surface.
- * These are the container's two live-dependency hooks: agent-chat-avatar-header.test.ts swaps them
- * for stubs before rendering (the real ones need a browser store / an open AG-UI run), and the
- * container reads them AT CALL TIME while shipping the real implementations, so no app-visible
- * behaviour depends on this object. Because the seam is typed from the imports above, renaming
+ * These are the container's two live-dependency hooks: agent-chat-avatar-header.test.ts,
+ * agent-chat-typing-render.test.ts, agent-chat-composer-live.test.ts and
+ * agent-chat-keystroke-latency.test.ts swap them for stubs before rendering (the real ones need a
+ * browser store / an open AG-UI run), and the container reads them AT CALL TIME while shipping
+ * the real implementations, so no app-visible behaviour depends on this object. Because the seam
+ * is typed from the imports above, renaming
  * either hook (or its import path) is a compile error in that test rather than a silent
  * string-match on a require interception.
  */
@@ -682,6 +883,7 @@ export function AgentChat({
   companyId,
   avatar,
   agentName,
+  renderProbe,
 }: {
   agentId: string;
   agentKey?: string;
@@ -698,7 +900,10 @@ export function AgentChat({
   avatar?: AgentAvatarConfig | null;
   /** AGENT-AVATAR-UI: display name for the chat header avatar's initials (forwarded to the view). */
   agentName?: string;
+  /** #373: test-only render probe. Omitted by every production caller. */
+  renderProbe?: AssistantRenderProbe;
 }) {
+  renderProbe?.agent?.();
   const linkKey = agentKey ?? agentId;
   // The address bar shows the agent path (never a thread): a reload reopens the agent's current conversation.
   const onThreadOpened = React.useCallback(
@@ -723,11 +928,13 @@ export function AgentChat({
   // CHAT-PAGE-1: open at the bottom, stay pinned while content streams, until the user scrolls up.
   // A new thread (Clear chat) remounts nothing, so the key resets the binding through `ready`.
   const scroll = useStickyTranscript([chat.state.items, chat.state.pendingTools, chat.thread?.threadId], chat.phase === 'ready');
-  const loadPrevious = () => {
-    scroll.beforePrepend();
-    void Promise.resolve(chat.loadPrevious()).finally(scroll.afterPrepend);
-  };
-  const [draft, setDraft] = React.useState('');
+  const { ref: scrollRef, onScroll, pinned, pin, beforePrepend, afterPrepend } = scroll;
+  const loadPrevious = React.useCallback(() => {
+    beforePrepend();
+    void Promise.resolve(chat.loadPrevious()).finally(afterPrepend);
+  }, [beforePrepend, afterPrepend, chat.loadPrevious]);
+  // #373: the draft lives in IsolatedChatComposer. This ref clears it on Clear chat.
+  const composerRef = React.useRef<ChatComposerHandle>(null);
   const [context, setContext] = React.useState<OpenInChatContext | null>(initialContext ?? null);
   // CHAT-SEND-KEY: the browser's "Send message with" pref; live, so a flip re-binds the composer.
   const [sendKeyMode] = __test__.useChatSendKeyMode();
@@ -736,24 +943,52 @@ export function AgentChat({
   const bumpModelRev = React.useCallback(() => setModelRev((n) => n + 1), []);
   const meterRefreshKey =
     chat.state.status === 'idle' ? `idle:${chat.state.items.length}:${chat.state.runId ?? ''}:${modelRev}` : null;
-  const submit = (
-    fn: ((text: string, opts?: AgentChatSendOptions) => Promise<AgentChatResult> | undefined) | undefined,
-  ) => {
-    const text = draft;
-    if (!text.trim() || !fn) return;
-    const sentContext = context;
-    // CHAT-PAGE-1: sending re-pins the transcript to the bottom.
-    scroll.pin('send');
-    setDraft('');
-    setContext(null);
-    void fn(text, sentContext ? { context: sentContext } : undefined)?.then((r) => {
-      // Keep the text (and the context chip) when it was refused (e.g. 409) so it can be sent again.
-      if (!r.ok) {
-        setDraft((current) => (current === '' ? text : current));
-        if (sentContext) setContext((current) => current ?? sentContext);
-      }
-    });
-  };
+  const deliver = React.useCallback(
+    (
+      text: string,
+      fn: ((text: string, opts?: AgentChatSendOptions) => Promise<AgentChatResult> | undefined) | undefined,
+    ): Promise<AgentChatResult | undefined> | undefined => {
+      if (!text.trim() || !fn) return undefined;
+      const sentContext = context;
+      // CHAT-PAGE-1: sending re-pins the transcript to the bottom.
+      pin('send');
+      setContext(null);
+      const result = fn(text, sentContext ? { context: sentContext } : undefined);
+      return Promise.resolve(result).then((r) => {
+        // Keep the context chip when the send was refused (e.g. 409). The composer puts the text back.
+        if (r && !r.ok && sentContext) setContext((current) => current ?? sentContext);
+        return r;
+      });
+    },
+    [context, pin],
+  );
+  const onSendDraft = React.useCallback((text: string) => deliver(text, chat.send), [deliver, chat.send]);
+  const onSteerDraft = React.useCallback((text: string) => deliver(text, chat.steer), [deliver, chat.steer]);
+  const onStop = React.useCallback(() => {
+    void chat.abort();
+  }, [chat.abort]);
+  const onToolDecision = React.useCallback(
+    (id: string, approved: boolean) => {
+      void chat.respondToTool(id, approved);
+    },
+    [chat.respondToTool],
+  );
+  const onWidgetAnswer = React.useCallback(
+    (id: string, answer: unknown) => {
+      void chat.answerWidget(id, answer);
+    },
+    [chat.answerWidget],
+  );
+  const onWidgetDismiss = React.useCallback(
+    (id: string) => {
+      void chat.dismissWidget(id);
+    },
+    [chat.dismissWidget],
+  );
+  const onJumpToLatest = React.useCallback(() => pin('jump'), [pin]);
+  const onRemoveContext = React.useCallback(() => setContext(null), []);
+  const ignoreDraft = React.useCallback((_value: string) => {}, []);
+  const noop = React.useCallback(() => {}, []);
   // DM-2: one client-side read of the agent's DMs (polled while the page is visible) feeds the
   // transcript chips, the strip and the conversation modal. Display only — sendToAgent is unchanged.
   const dms = useAgentDms(companyId, agentId);
@@ -770,46 +1005,72 @@ export function AgentChat({
     open: false,
     seq: 0,
   });
-  const openDm = (peerId?: string, messageId?: string) => {
+  const openDm = React.useCallback((peerId?: string, messageId?: string) => {
     setDmModal((s) => ({ open: true, seq: s.seq + 1, ...(peerId ? { peerId } : {}), ...(messageId ? { messageId } : {}) }));
-  };
+  }, []);
+  const feedbackMap = feedback.feedback;
+  const saveFeedback = feedback.save;
+  const assistantFooter = React.useCallback(
+    (messageId: string) => (
+      <MessageFeedback key={messageId} messageId={messageId} saved={feedbackMap[messageId] ?? null} onSave={saveFeedback} />
+    ),
+    [feedbackMap, saveFeedback],
+  );
+  const modelPicker = chat.thread ? (
+    <div className="flex items-center gap-2">
+      <ModelPicker
+        agentId={agentId}
+        threadId={chat.thread.threadId}
+        disabled={chat.state.status !== 'idle'}
+        onStateChange={bumpModelRev}
+      />
+      <ContextMeter agentId={agentId} threadId={chat.thread.threadId} refreshKey={meterRefreshKey} />
+    </div>
+  ) : undefined;
   return (
     <>
       <AgentChatView
       phase={chat.phase}
       setupError={chat.setupError}
       state={chat.state}
-      draft={draft}
-      onDraftChange={setDraft}
-      onSend={() => submit(chat.send)}
-      onSteer={() => submit(chat.steer)}
-      onStop={() => void chat.abort()}
-      onToolDecision={(id, approved) => void chat.respondToTool(id, approved)}
-      onWidgetAnswer={(id, answer) => void chat.answerWidget(id, answer)}
-      onWidgetDismiss={(id) => void chat.dismissWidget(id)}
+      draft=""
+      onDraftChange={ignoreDraft}
+      onSend={noop}
+      onSteer={noop}
+      onStop={onStop}
+      onToolDecision={onToolDecision}
+      onWidgetAnswer={onWidgetAnswer}
+      onWidgetDismiss={onWidgetDismiss}
       onDismissError={chat.clearError}
       sendKeyMode={sendKeyMode}
       avatar={avatar}
       agentName={agentName}
       onLoadPrevious={loadPrevious}
-      scrollRef={scroll.ref}
-      onScroll={scroll.onScroll}
-      pinned={scroll.pinned}
-      onJumpToLatest={() => scroll.pin('jump')}
-      assistantFooter={
-        chat.thread
-          ? (messageId) => (
-              <MessageFeedback key={messageId} messageId={messageId} saved={feedback.feedback[messageId] ?? null} onSave={feedback.save} />
-            )
-          : undefined
-      }
-      contextChip={context}
-      onRemoveContext={() => setContext(null)}
+      scrollRef={scrollRef}
+      onScroll={onScroll}
+      pinned={pinned}
+      onJumpToLatest={onJumpToLatest}
+      assistantFooter={chat.thread ? assistantFooter : undefined}
+      renderProbe={renderProbe}
       dmActivity={companyId ? <DmActivityStripView summary={dmSummary} onOpen={() => openDm()} /> : undefined}
       dms={dms.mails}
       agentId={agentId}
       dmThreadStartedAt={dmThreadStartedAt}
       onOpenDm={openDm}
+      composer={
+        <IsolatedChatComposer
+          ref={composerRef}
+          state={chat.state}
+          sendKeyMode={sendKeyMode}
+          registry={assistantWidgetRegistry}
+          onSend={onSendDraft}
+          onSteer={onSteerDraft}
+          onStop={onStop}
+          modelPicker={modelPicker}
+          contextChip={context}
+          onRemoveContext={onRemoveContext}
+        />
+      }
       chatMenu={
         <AgentChatMenu
           agentUrlKey={linkKey}
@@ -827,7 +1088,7 @@ export function AgentChat({
             // Observational Memory) onto it.
             const r = await clearAgentChat(agentId);
             if (r.ok) {
-              setDraft('');
+              composerRef.current?.clear();
               setContext(null);
               if (r.observationalMemory) setClearedOm(r.observationalMemory);
               setClearedThreadId(r.threadId);
@@ -835,19 +1096,6 @@ export function AgentChat({
             return r;
           }}
         />
-      }
-      modelPicker={
-        chat.thread ? (
-          <div className="flex items-center gap-2">
-            <ModelPicker
-              agentId={agentId}
-              threadId={chat.thread.threadId}
-              disabled={chat.state.status !== 'idle'}
-              onStateChange={bumpModelRev}
-            />
-            <ContextMeter agentId={agentId} threadId={chat.thread.threadId} refreshKey={meterRefreshKey} />
-          </div>
-        ) : undefined
       }
       />
       {dmConversations.length > 0 ? (

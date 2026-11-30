@@ -47,6 +47,18 @@ const suspended = {
   pendingTools: [{ toolCallId: CALL, toolName: 'askChoice', reason: 'tool_suspended' as const, args: null }],
 };
 
+const REACT_MEMO = Symbol.for('react.memo');
+
+/** Plain function component, or the inner function of a React.memo wrapper (#373). */
+function componentFunction(type: unknown): ((props: unknown) => React.ReactNode) | null {
+  if (typeof type === 'function') return type as (props: unknown) => React.ReactNode;
+  if (type && typeof type === 'object' && (type as { $$typeof?: symbol }).$$typeof === REACT_MEMO) {
+    const inner = (type as { type?: unknown }).type;
+    if (typeof inner === 'function') return inner as (props: unknown) => React.ReactNode;
+  }
+  return null;
+}
+
 /** The WidgetToolCall element in the view's tree (function components expanded). */
 function widgetElement(node: React.ReactNode): Record<string, any> | undefined {
   if (node == null || typeof node !== 'object') return undefined;
@@ -60,9 +72,11 @@ function widgetElement(node: React.ReactNode): Record<string, any> | undefined {
   if (!React.isValidElement(node)) return undefined;
   const p = node.props as Record<string, any>;
   if (node.type === WidgetToolCall) return p;
-  if (typeof node.type === 'function' && /^[A-Z]/.test(node.type.name) && node.type.name !== 'Button') {
+  const fn = componentFunction(node.type);
+  const name = fn?.name ?? '';
+  if (fn && /^[A-Z]/.test(name) && name !== 'Button') {
     try {
-      return widgetElement((node.type as (p: unknown) => React.ReactNode)(p));
+      return widgetElement(fn(p));
     } catch {
       return widgetElement(p.children);
     }
@@ -287,9 +301,11 @@ function collect(node: React.ReactNode, match: (n: React.ReactElement<any>) => b
   if (!React.isValidElement(node)) return out;
   const el = node as React.ReactElement<any>;
   if (match(el)) out.push(el);
-  if (typeof el.type === 'function' && /^[A-Z]/.test(el.type.name) && el.type.name !== 'Button') {
+  const fn = componentFunction(el.type);
+  const name = fn?.name ?? '';
+  if (fn && /^[A-Z]/.test(name) && name !== 'Button') {
     try {
-      collect((el.type as (p: unknown) => React.ReactNode)(el.props), match, out);
+      collect(fn(el.props), match, out);
       return out;
     } catch {
       /* hooks: fall through to children */

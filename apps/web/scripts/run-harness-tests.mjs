@@ -59,6 +59,16 @@ export const HARNESS_TEST_FILES = [
   'lib/chat/registry-chat-session-id-332-s1.test.ts',
   // TB-HOTFIX-REDACT: the SSR notice render seed (M3/M5/M6/M7/M8/M9/M13/M15 kills, MUST-SSR canary).
   'components/assistant/agent-chat-notice-redact-render.test.ts',
+  // #373: no-op history/DM polls keep referential identity; typing does not re-render the transcript.
+  'lib/agui/client/chat-history-identity.test.ts',
+  'components/assistant/agent-dms-poll-identity.test.ts',
+  'components/assistant/agent-chat-typing-render.test.ts',
+  // #373 hold: send-key / stopping pins, the live composer, the DM hook, and keystroke latency.
+  'components/assistant/agent-chat-send-key.test.ts',
+  'components/assistant/agent-chat-stopping-silent.test.ts',
+  'components/assistant/agent-chat-composer-live.test.ts',
+  'components/assistant/agent-dms-hook-identity.test.ts',
+  'components/assistant/agent-chat-keystroke-latency.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';
