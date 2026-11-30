@@ -38,7 +38,7 @@ const REDACTED = '[redacted]';
  * runs its files concurrently — 11 full regex scans over 1 MB blew the 200 ms budget under
  * load (measured 204.5 ms); probe-skipped rules cost ~0.1 ms per scan each.
  */
-type SecretRule = { probe: readonly string[]; re: RegExp; f8?: undefined } | { f8: true; probe?: undefined; re?: undefined };
+type SecretRule = { probe: readonly string[]; re: RegExp; ciProbe?: true; f8?: undefined } | { f8: true; probe?: undefined; re?: undefined };
 
 /**
  * F8 URL userinfo rules (scheme://user:PASSWORD@host — the hostname may stay).
@@ -102,9 +102,18 @@ const SECRET_RULES: ReadonlyArray<SecretRule> = [
   // TB-370-FIX2 (A45/M76): the key PREFIX before the credential word is optional, so the
   // bare forms `?key=<v>` / `&key=<v>` drop ordinary (low-entropy) values too — the value
   // is redacted on shape, never on entropy.
-  { probe: ['='], re: /\b([A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(?!\[redacted\])(\S+)/gi },
-  // TB-370-FIX2 (A45/M76): colon-header form `x-api-key: <v>` — the name stays, the value goes.
-  { probe: ['x-api-key', 'X-Api-Key', 'X-API-KEY'], re: /\b(x-api-key[ \t]*:[ \t]*)(?!\[redacted\])\S+/gi },
+  // TB-370-FIX3 (MUST-1 / M77): the skip-check skips ONLY when the WHOLE value is the
+  // placeholder (plus optional trailing punctuation). The 9290096 form `(?!\[redacted\])`
+  // matched a mere PREFIX, so when F1/F3/F6 had already redacted the head of a value
+  // (`API_KEY=<sk-…>.tailsecret123`) F9 skipped and the secret TAIL survived — a
+  // regression against main b110a49. `[.,;:!?)]*` keeps an already-clean `KEY=[redacted].`
+  // idempotent (M63 stays green); any further word characters re-trigger the rule.
+  { probe: ['='], re: /\b([A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(?!\[redacted\][.,;:!?)]*(?:\s|$))(\S+)/gi },
+  // TB-370-FIX2 (A45/M76): colon-header form `x-api-key: ***>` — the name stays, the value goes.
+  // TB-370-FIX3 (MUST-2): the rule is /i, so the PROBE is tested against a lowercased copy
+  // (the fixed-set probes `X-Api-Key`/`X-API-KEY` missed the common `X-API-Key:` casing —
+  // an A26/A45 leak class). S3: the same ciProbe applies to the /i hostname rules below.
+  { probe: ['x-api-key'], ciProbe: true, re: /\b(x-api-key[ \t]*:[ \t]*)(?!\[redacted\][.,;:!?)]*(?:\s|$))\S+/gi },
   // SHOULD-4: Slack tokens.
   { probe: ['xox'], re: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g },
   // SHOULD-1: private / loopback addresses and .local hostnames in technical text.
@@ -115,16 +124,18 @@ const SECRET_RULES: ReadonlyArray<SecretRule> = [
   { probe: ['local'], re: /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}local\b/g },
   // TB-370-FIX2 (A44/M75, contract rev4): the remaining internal endpoints —
   // localhost, IPv6 loopback / link-local / ULA, cloud-metadata IP, internal DNS names.
-  { probe: ['localhost', 'Localhost', 'LOCALHOST'], re: /\blocalhost\b/gi },
+  // TB-370-FIX3 (S3): the hostname probes are case-insensitive like their /i rules, and
+  // the IPv6 ULA/link-local classes gained /i so uppercase hex (FD12::, FE80::1) is caught.
+  { probe: ['localhost'], ciProbe: true, re: /\blocalhost\b/gi },
   { probe: ['::1'], re: /(?<![0-9A-Fa-f:.])::1(?::[0-9A-Fa-f]{1,4})*(?![0-9A-Fa-f:.])/g },
   { probe: ['169.254.'], re: /\b169\.254\.\d{1,3}\.\d{1,3}\b/g },
   // fc00::/7 (ULA): first hextet fc00–ffff rendered as f + c/d + ≤3 hex digits.
-  { probe: [':'], re: /(?<![0-9A-Fa-f:.])f[cd][0-9A-Fa-f]{0,3}(?::[0-9A-Fa-f]{0,4})+(?:[.%][0-9A-Za-z]+)?(?![0-9A-Za-z:])/g },
+  { probe: [':'], re: /(?<![0-9A-Fa-f:.])f[cd][0-9A-Fa-f]{0,3}(?::[0-9A-Fa-f]{0,4})+(?:[.%][0-9A-Za-z]+)?(?![0-9A-Za-z:])/gi },
   // fe80::/10 (link-local): first hextet fe80–febf.
-  { probe: [':'], re: /(?<![0-9A-Fa-f:.])fe[89ab][0-9A-Fa-f](?::[0-9A-Fa-f]{0,4})+(?:[.%][0-9A-Za-z]+)?(?![0-9A-Za-z:])/g },
-  { probe: ['host.docker.internal', 'Host.docker.internal'], re: /\bhost\.docker\.internal\b/gi },
-  { probe: ['metadata.google.internal', 'Metadata.google.internal'], re: /\bmetadata\.google\.internal\b/gi },
-  { probe: ['ec2.internal', 'EC2.internal'], re: /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}ec2\.internal\b/gi },
+  { probe: [':'], re: /(?<![0-9A-Fa-f:.])fe[89ab][0-9A-Fa-f](?::[0-9A-Fa-f]{0,4})+(?:[.%][0-9A-Za-z]+)?(?![0-9A-Za-z:])/gi },
+  { probe: ['host.docker.internal'], ciProbe: true, re: /\bhost\.docker\.internal\b/gi },
+  { probe: ['metadata.google.internal'], ciProbe: true, re: /\bmetadata\.google\.internal\b/gi },
+  { probe: ['ec2.internal'], ciProbe: true, re: /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}ec2\.internal\b/gi },
 ];
 
 /**
@@ -155,6 +166,8 @@ export function clearKnownSecrets(): void {
 export function redactErrorText(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return '';
   let out = text;
+  // TB-370-FIX3 (MUST-2/S3): lazily built lowercased copy for the case-insensitive probes.
+  let lower: string | undefined;
   for (const rule of SECRET_RULES) {
     // F8 pair: windowed scan (TB-370-FIX1) — never walks non-URL runs.
     if (rule.f8) {
@@ -165,7 +178,10 @@ export function redactErrorText(text: string): string {
     // Cheap probe pre-filter (TB-370-FIX1): the shape requires its anchor literal, so a
     // rule whose probe is absent can never match. Reset shared /g lastIndex safety:
     // replace() ignores lastIndex, rules are safe.
-    if (!probe.some((p) => out.includes(p))) continue;
+    // TB-370-FIX3 (MUST-2/S3): a `ciProbe` rule's regex is /i, so the probe must be
+    // case-insensitive too — tested against ONE lowercased copy per call (built lazily).
+    const hay = rule.ciProbe ? (lower ??= out.toLowerCase()) : out;
+    if (!probe.some((p) => hay.includes(p))) continue;
     out = out.replace(re, (match, ...groups) => {
       // F8 keeps its scheme://user: prefix; every other rule replaces whole.
       if (typeof groups[0] === 'string' && groups[0].endsWith(':') && /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(groups[0])) {

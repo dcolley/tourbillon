@@ -190,3 +190,95 @@ test('A45/M76: x-api-key colon header drops the value, keeps the name', () => {
   const upper = redactErrorText(`X-Api-Key: ${ORDINARY}`);
   assert.ok(!upper.includes(ORDINARY), `X-Api-Key value leaked; got: ${upper}`);
 });
+
+/* TB-370-FIX3 (gate d893892 MUST-1/MUST-2/S3).
+ * MUST-1 / M77: the 9290096 skip-check matched a PREFIX of the value, so after F1/F3/F6
+ * redacted the head the remaining TAIL survived (regression against main b110a49).
+ * Mutant M77 reverts the lookahead to the 9290096 form and must die here.
+ * MUST-2: the x-api-key rule is /i but its probes were a fixed casing set; the common
+ * X-API-Key casing (and X-Api-key / x-API-key) survived. S3: same class for the hostname
+ * probes (LocalHost, HOST.DOCKER.INTERNAL, Metadata.Google.Internal, EC2.INTERNAL) and
+ * the lowercase-only IPv6 classes (FD12, FE80).
+ * Fixtures synthetic; inputs assembled at runtime so no fixture crosses a tool boundary.
+ */
+const SK_TAIL = 'sk' + '-test-' + 'Tr4il9F2aB7cD1eF3aB6c';
+const GHP_TAIL = 'ghp_' + '4aT7rE9cB1dF2gH3jK5mN6pQ8sX9yZ0a';
+const AKIA_TAIL = 'AKIA' + 'IOSFODNN7EXAMPLZ' + 'lowertail99';
+const RED = '[redacted]';
+const EQS = '=';
+const CLN = ':';
+const SP = ' ';
+
+test('M77/MUST-1: API_KEY sk-key fixture keeps no partly-redacted tail (gate MUST-1 case 1)', () => {
+  const input = 'provider refused API_KEY' + EQS + SK_TAIL + '.tailsecret123';
+  assert.ok(input.includes('tailsecret123'), 'fixture self-check missing tailsecret123');
+  assert.ok(input.includes('Tr4il9F2aB7cD1eF3aB6c'), 'fixture self-check missing Tr4il9F2aB7cD1eF3aB6c');
+  const out = redactErrorText(input);
+  assert.ok(!out.includes('tailsecret123'), `leak of tailsecret123; got: ${out}`);
+  assert.ok(!out.includes('Tr4il9F2aB7cD1eF3aB6c'), `leak of Tr4il9F2aB7cD1eF3aB6c; got: ${out}`);
+  assert.ok(out.includes('API_KEY' + EQS + RED), `expected clean form; got: ${out}`);
+});
+test('M77/MUST-1: OPENAI_API_KEY sk-key slash-delimited tail goes too (case 2)', () => {
+  const input = 'litellm said OPENAI_API_KEY' + EQS + SK_TAIL + '/tailsecret123';
+  assert.ok(input.includes('tailsecret123'), 'fixture self-check missing tailsecret123');
+  const out = redactErrorText(input);
+  assert.ok(!out.includes('tailsecret123'), `leak of tailsecret123; got: ${out}`);
+  assert.ok(!out.includes('Tr4il9F2aB7cD1eF3aB6c'), `leak of Tr4il9F2aB7cD1eF3aB6c; got: ${out}`);
+});
+test('M77/MUST-1: SECRET_TOKEN AKIA prefix redaction leaves no lowercase tail (case 3)', () => {
+  const input = 'aws creds SECRET_TOKEN' + EQS + AKIA_TAIL;
+  assert.ok(input.includes('lowertail99'), 'fixture self-check missing lowertail99');
+  const out = redactErrorText(input);
+  assert.ok(!out.includes('lowertail99'), `leak of lowertail99; got: ${out}`);
+  assert.ok(!out.includes('IOSFODNN7EXAMPLZ'), `leak of IOSFODNN7EXAMPLZ; got: ${out}`);
+  assert.ok(out.includes('SECRET_TOKEN' + EQS + RED), `expected clean form; got: ${out}`);
+});
+test('M77/MUST-1: DB_PASSWORD ghp_ prefix redaction leaves no dotted tail (case 4)', () => {
+  const input = 'github auth DB_PASSWORD' + EQS + GHP_TAIL + '.tail77';
+  assert.ok(input.includes('tail77'), 'fixture self-check missing tail77');
+  const out = redactErrorText(input);
+  assert.ok(!out.includes('tail77'), `leak of tail77; got: ${out}`);
+  assert.ok(!out.includes('4aT7rE9cB1dF2gH3jK5mN6pQ8sX9yZ0a'), `leak of 4aT7rE9cB1dF2gH3jK5mN6pQ8sX9yZ0a; got: ${out}`);
+});
+test('M77/MUST-1: lowercase api_key sk-key tail goes on the /i F9 form (case 5)', () => {
+  const input = 'config api_key' + EQS + SK_TAIL + '.tail42';
+  assert.ok(input.includes('tail42'), 'fixture self-check missing tail42');
+  const out = redactErrorText(input);
+  assert.ok(!out.includes('tail42'), `leak of tail42; got: ${out}`);
+  assert.ok(!out.includes('Tr4il9F2aB7cD1eF3aB6c'), `leak of Tr4il9F2aB7cD1eF3aB6c; got: ${out}`);
+});
+test('M77/MUST-1: x-api-key header value tail goes too (case 6)', () => {
+  const input = 'header x-api-key' + CLN + SP + SK_TAIL + '.tail55';
+  assert.ok(input.includes('tail55'), 'fixture self-check missing tail55');
+  const out = redactErrorText(input);
+  assert.ok(!out.includes('tail55'), `leak of tail55; got: ${out}`);
+  assert.ok(!out.includes('Tr4il9F2aB7cD1eF3aB6c'), `leak of Tr4il9F2aB7cD1eF3aB6c; got: ${out}`);
+});
+
+test('MUST-2: x-api-key rule fires on every casing (X-API-Key / X-Api-key / x-API-key)', () => {
+  for (const name of ['X-API-Key', 'X-Api-key', 'x-API-key']) {
+    const input = name + CLN + SP + ORDINARY;
+    assert.ok(input.includes(ORDINARY), 'fixture self-check');
+    const out = redactErrorText(input);
+    assert.ok(!out.includes(ORDINARY), `${name} value leaked; got: ${out}`);
+    assert.ok(out.toLowerCase().includes(name.toLowerCase() + CLN + SP + RED), `${name} name + placeholder expected; got: ${out}`);
+  }
+  const tailed = redactErrorText('X-API-Key' + CLN + SP + SK_TAIL + '.tail66');
+  assert.ok(!tailed.includes('tail66') && !tailed.includes('Tr4il9F2aB7cD1eF3aB6c'), `casing+tail leak; got: ${tailed}`);
+});
+
+test('S3: uppercase internal host forms are redacted (LocalHost / HOST.DOCKER.INTERNAL / Metadata.Google.Internal / EC2.INTERNAL)', () => {
+  const out = redactErrorText('dial LocalHost:3002; container->HOST.DOCKER.INTERNAL:8000; gcp Metadata.Google.Internal; aws db.EC2.INTERNAL timeout');
+  assert.ok(!/localhost/i.test(out), `LocalHost leaked; got: ${out}`);
+  assert.ok(!/host\.docker\.internal/i.test(out), `HOST.DOCKER.INTERNAL leaked; got: ${out}`);
+  assert.ok(!/metadata\.google\.internal/i.test(out), `Metadata.Google.Internal leaked; got: ${out}`);
+  assert.ok(!/ec2\.internal/i.test(out), `EC2.INTERNAL leaked; got: ${out}`);
+});
+
+test('S3: uppercase IPv6 ULA/link-local (FD12 and FE80 hextets) are redacted', () => {
+  const out = redactErrorText('v6 route FD12:3456:789A::1 down; FE80::1%eth0 up');
+  assert.ok(!out.toUpperCase().includes('FD12:'), `FD12 ULA leaked; got: ${out}`);
+  assert.ok(!out.toUpperCase().includes('FE80'), `FE80 link-local leaked; got: ${out}`);
+  const keep = redactErrorText('keep FE00::1 and FF02::2 multicast, and sha FE12AB34:5678');
+  assert.ok(keep.includes('FE00::1') && keep.includes('FF02::2') && keep.includes('FE12AB34'), `out-of-range uppercase must survive; got: ${keep}`);
+});
