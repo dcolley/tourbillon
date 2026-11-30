@@ -1,6 +1,6 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { formatTrace, safeJson, type AgentRuntimeConfig, type TraceContext } from '@tourbillon/shared';
-import { registerKnownSecretValues } from '../observability/secret-value-redaction';
+import { redactOutboundSecrets, registerKnownSecretValues } from '../observability/secret-value-redaction';
 
 export function getInternalApiUrl(): string {
   return process.env.INTERNAL_API_URL ?? 'http://localhost:3000';
@@ -21,6 +21,8 @@ export interface HeartbeatRuntimeValues {
   requestingUserId?: string;
   requestingUserDisplayName?: string;
   agentRuntimeConfig?: AgentRuntimeConfig;
+  /** Harness bind / provider override. Registered for value-scrub; never copied onto the request context. */
+  agentAdapterConfig?: unknown;
 }
 
 export interface ToolRuntimeContext extends TraceContext {
@@ -49,9 +51,14 @@ export function createHeartbeatRuntimeContext(
   if (values.requestingUserDisplayName) requestContext.set('requestingUserDisplayName', values.requestingUserDisplayName);
   if (values.agentRuntimeConfig) {
     requestContext.set('agentRuntimeConfig', values.agentRuntimeConfig);
+  }
+  if (values.agentRuntimeConfig || values.agentAdapterConfig) {
     // #100: every run (heartbeat, harness, chat) builds its context here, so the running
-    // agent's own secret values are always known to the observability scrub.
-    registerKnownSecretValues(`agent:${values.agentId}`, [values.agentRuntimeConfig]);
+    // agent's own secret values — runtime secrets and adapter tokens — are known to the scrub.
+    registerKnownSecretValues(`agent:${values.agentId}`, [
+      values.agentRuntimeConfig,
+      values.agentAdapterConfig,
+    ]);
   }
   return requestContext;
 }
@@ -108,6 +115,21 @@ export function toolHeaders(apiKey: string, runId?: string): Record<string, stri
   return headers;
 }
 
+/** Redact credential fields and known secret values, then cap the log line. */
+function redactLoggedPayload(body: unknown, maxLen: number): string {
+  const raw = typeof body === 'string' ? body : safeJson(body, maxLen * 4);
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = raw;
+    }
+  }
+  const redacted = redactOutboundSecrets(parsed);
+  return safeJson(redacted, maxLen);
+}
+
 export async function tracedAgentFetch(
   toolId: string,
   requestContext: unknown,
@@ -126,7 +148,7 @@ export async function tracedAgentFetch(
       hasApiKey: Boolean(ctx.apiKey),
       hasRunId: Boolean(ctx.runId),
       hasAgentId: Boolean(ctx.agentId),
-      body: init.body ? safeJson(init.body, 200) : undefined,
+      body: init.body ? redactLoggedPayload(init.body, 200) : undefined,
     })
   );
 
@@ -159,7 +181,7 @@ export async function tracedAgentFetch(
 
   const logData: Record<string, unknown> = { ms: Date.now() - start, apiBase };
   if (!response.ok) {
-    logData.body = (await response.clone().text()).slice(0, 400);
+    logData.body = redactLoggedPayload(await response.clone().text(), 400);
     console.warn(formatTrace('tool', ctx, `← ${toolId} HTTP ${response.status} ${method} ${path}`, logData));
   } else {
     console.log(formatTrace('tool', ctx, `← ${toolId} HTTP ${response.status} ${method} ${path}`, logData));

@@ -82,10 +82,34 @@ export const REDACTED_SECRET_PLACEHOLDER = '[redacted]';
  */
 export const SECRET_VALUE_MIN_LENGTH = 8;
 
-/** Credential-bearing scalar fields on AgentRuntimeConfig / CompanySettings besides `secrets`. */
-const CREDENTIAL_SCALAR_FIELDS = ['tavilyApiKey', 'searxngApiKey'] as const;
+/**
+ * Credential-bearing scalar fields. `tavilyApiKey` / `searxngApiKey` live on runtime config and
+ * company settings. `apiKey` / `apiToken` / `sessionToken` / `password` also appear on
+ * `adapterConfig` (provider overrides, Hermes/OpenCode binds) which agent-read tools return
+ * beside `runtimeConfig`.
+ */
+const CREDENTIAL_SCALAR_FIELDS = [
+  'tavilyApiKey',
+  'searxngApiKey',
+  'apiKey',
+  'apiToken',
+  'sessionToken',
+  'password',
+] as const;
 /** Credential-bearing maps (keys are safe names, values are secrets). */
 const CREDENTIAL_MAP_FIELDS = ['secrets', 'mcpCredentials'] as const;
+
+/** Header names whose values are credentials (Authorization, x-api-key, …). */
+function isSensitiveHeaderName(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return (
+    normalized === 'authorization' ||
+    normalized === 'proxyauthorization' ||
+    normalized.includes('apikey') ||
+    normalized.includes('apitoken') ||
+    normalized.includes('secret')
+  );
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -94,9 +118,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * #100: Return a copy of a runtime config whose `secrets` / `mcpCredentials` keep key names
- * only (each value replaced with `[redacted]`) and whose API-key scalars are replaced too.
- * Non-object input is returned unchanged.
+ * #100: Return a copy of a config object whose credential fields keep key names only.
+ * Covers `secrets` / `mcpCredentials` maps, API-key scalars, `hitlyGate.apiKey`, and
+ * sensitive header values. Already-redacted fields are left alone so a second pass is
+ * identity. Non-object input is returned unchanged.
  */
 export function redactRuntimeConfigSecrets<T>(runtimeConfig: T): T {
   if (!isPlainObject(runtimeConfig)) return runtimeConfig;
@@ -105,28 +130,52 @@ export function redactRuntimeConfigSecrets<T>(runtimeConfig: T): T {
 
   for (const field of CREDENTIAL_MAP_FIELDS) {
     const map = runtimeConfig[field];
-    if (isPlainObject(map)) {
-      copy()[field] = Object.fromEntries(Object.keys(map).map((k) => [k, REDACTED_SECRET_PLACEHOLDER]));
-    }
+    if (!isPlainObject(map)) continue;
+    if (Object.values(map).every((v) => v === REDACTED_SECRET_PLACEHOLDER)) continue;
+    copy()[field] = Object.fromEntries(Object.keys(map).map((k) => [k, REDACTED_SECRET_PLACEHOLDER]));
   }
   for (const field of CREDENTIAL_SCALAR_FIELDS) {
-    if (typeof runtimeConfig[field] === 'string' && runtimeConfig[field]) {
+    const current = runtimeConfig[field];
+    if (typeof current === 'string' && current && current !== REDACTED_SECRET_PLACEHOLDER) {
       copy()[field] = REDACTED_SECRET_PLACEHOLDER;
     }
+  }
+  const hitly = runtimeConfig.hitlyGate;
+  if (isPlainObject(hitly) && typeof hitly.apiKey === 'string' && hitly.apiKey && hitly.apiKey !== REDACTED_SECRET_PLACEHOLDER) {
+    copy().hitlyGate = { ...hitly, apiKey: REDACTED_SECRET_PLACEHOLDER };
+  }
+  const headers = runtimeConfig.headers;
+  if (isPlainObject(headers)) {
+    let headersOut: Record<string, unknown> | null = null;
+    for (const [name, value] of Object.entries(headers)) {
+      if (typeof value === 'string' && value && value !== REDACTED_SECRET_PLACEHOLDER && isSensitiveHeaderName(name)) {
+        (headersOut ??= { ...headers })[name] = REDACTED_SECRET_PLACEHOLDER;
+      }
+    }
+    if (headersOut) copy().headers = headersOut;
   }
   return (out ?? runtimeConfig) as T;
 }
 
-/** #100: Redact `runtimeConfig` secrets on a single agent-shaped object. */
-export function redactAgentRuntimeSecrets<T extends { runtimeConfig?: unknown }>(agent: T): T {
-  if (!agent || typeof agent !== 'object' || !('runtimeConfig' in agent)) return agent;
-  const runtimeConfig = redactRuntimeConfigSecrets(agent.runtimeConfig);
-  return runtimeConfig === agent.runtimeConfig ? agent : { ...agent, runtimeConfig };
+/** #100: Redact credential fields on a single agent-shaped object (`runtimeConfig` and `adapterConfig`). */
+export function redactAgentRuntimeSecrets<T extends { runtimeConfig?: unknown; adapterConfig?: unknown }>(agent: T): T {
+  if (!agent || typeof agent !== 'object') return agent;
+  let next: T | null = null;
+  if ('runtimeConfig' in agent) {
+    const runtimeConfig = redactRuntimeConfigSecrets(agent.runtimeConfig);
+    if (runtimeConfig !== agent.runtimeConfig) next = { ...agent, runtimeConfig };
+  }
+  if ('adapterConfig' in agent) {
+    const adapterConfig = redactRuntimeConfigSecrets(agent.adapterConfig);
+    if (adapterConfig !== agent.adapterConfig) next = { ...(next ?? agent), adapterConfig };
+  }
+  return next ?? agent;
 }
 
 /**
- * #100: Deep-walk any JSON-like value (tool result, API payload) and redact every
- * `runtimeConfig` object found, at any depth. Copy-on-write: the input is never mutated and
+ * #100: Deep-walk any JSON-like value (tool result, API payload, stored message, trace)
+ * and redact credential fields on every plain object, at any depth — not only objects
+ * nested under a `runtimeConfig` key. Copy-on-write: the input is never mutated and
  * unchanged branches keep their identity. Non-plain objects (Date, class instances) pass through.
  */
 export function redactAgentSecretsDeep<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
@@ -145,23 +194,27 @@ export function redactAgentSecretsDeep<T>(value: T, seen: WeakSet<object> = new 
   }
   if (!isPlainObject(value)) return value;
 
-  let out: Record<string, unknown> | null = null;
-  for (const [key, child] of Object.entries(value)) {
-    const next =
-      key === 'runtimeConfig'
-        ? redactAgentSecretsDeep(redactRuntimeConfigSecrets(child), seen)
-        : redactAgentSecretsDeep(child, seen);
-    if (next !== child) (out ??= { ...value })[key] = next;
+  const redactedSelf = redactRuntimeConfigSecrets(value);
+  let out: Record<string, unknown> | null = redactedSelf === value ? null : { ...redactedSelf };
+  const source = (out ?? (redactedSelf as Record<string, unknown>));
+  for (const [key, child] of Object.entries(source)) {
+    const next = redactAgentSecretsDeep(child, seen);
+    if (next !== child) (out ??= { ...source })[key] = next;
   }
   return (out ?? value) as T;
 }
 
 /**
- * #100: Collect `[label, value]` pairs for every secret value held in an agent runtime config
- * or company settings object (`secrets.*`, `mcpCredentials.*`, Tavily/SearXNG/HITLy API keys).
+ * #100: Collect `[label, value]` pairs for every secret value held in an agent runtime config,
+ * adapter config, or company settings object (`secrets.*`, `mcpCredentials.*`, API keys,
+ * harness `apiToken`, sensitive headers, HITLy API keys).
  */
-export function collectSecretValueEntries(config: unknown): Array<[string, string]> {
-  if (!isPlainObject(config)) return [];
+export function collectSecretValueEntries(
+  config: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): Array<[string, string]> {
+  if (!isPlainObject(config) || seen.has(config)) return [];
+  seen.add(config);
   const entries: Array<[string, string]> = [];
   const secrets = config.secrets;
   if (isPlainObject(secrets)) {
@@ -175,8 +228,24 @@ export function collectSecretValueEntries(config: unknown): Array<[string, strin
     const v = config[field];
     if (typeof v === 'string') entries.push([field, v]);
   }
+  const headers = config.headers;
+  if (isPlainObject(headers)) {
+    for (const [name, value] of Object.entries(headers)) {
+      if (typeof value === 'string' && isSensitiveHeaderName(name)) entries.push([`headers.${name}`, value]);
+    }
+  }
   const hitly = config.hitlyGate;
   if (isPlainObject(hitly) && typeof hitly.apiKey === 'string') entries.push(['hitlyGate.apiKey', hitly.apiKey]);
+  if (isPlainObject(config.runtimeConfig)) {
+    for (const [label, value] of collectSecretValueEntries(config.runtimeConfig, seen)) {
+      entries.push([`runtimeConfig.${label}`, value]);
+    }
+  }
+  if (isPlainObject(config.adapterConfig)) {
+    for (const [label, value] of collectSecretValueEntries(config.adapterConfig, seen)) {
+      entries.push([`adapterConfig.${label}`, value]);
+    }
+  }
   return entries.filter(([, v]) => v.trim().length >= SECRET_VALUE_MIN_LENGTH);
 }
 

@@ -438,16 +438,16 @@ async function runWake(
   const company = await db.query.companies.findFirst({ where: eq(companies.id, companyId) });
   if (!company) throw new Error(`Company ${companyId} not found`);
 
-  // #100: register every company secret value (all agents' runtimeConfig + company settings)
-  // so observability scrubs a peer's secret even if it reaches this run's spans.
+  // #100: register every company secret value (runtimeConfig, adapterConfig, company settings)
+  // so a peer's secret is scrubbed from tool text, stored messages, logs, and spans.
   try {
     const peerConfigs = await db
-      .select({ runtimeConfig: agents.runtimeConfig })
+      .select({ runtimeConfig: agents.runtimeConfig, adapterConfig: agents.adapterConfig })
       .from(agents)
       .where(eq(agents.companyId, companyId));
     registerKnownSecretValues(`company:${companyId}`, [
       company.settings,
-      ...peerConfigs.map((row) => row.runtimeConfig),
+      ...peerConfigs.flatMap((row) => [row.runtimeConfig, row.adapterConfig]),
     ]);
   } catch (err) {
     agentTracer.warn('known-secret registration failed', {
@@ -1186,6 +1186,7 @@ export async function runDurableAgentWake(params: {
     projectId: issueForTask?.projectId ?? undefined,
     jobId: runId,
     agentRuntimeConfig: agentRecord.runtimeConfig as AgentRuntimeConfig,
+    agentAdapterConfig: agentRecord.adapterConfig,
   });
 
   // Product lock: all non-chat wakes start with empty context (no prior thread history).

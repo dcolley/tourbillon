@@ -7,10 +7,18 @@ import {
   type TracingEvent,
 } from '@mastra/core/observability';
 import { BaseExporter, Observability } from '@mastra/observability';
+import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
+import { InMemoryStore } from '@mastra/core/storage';
+import { MastraLanguageModelV2Mock, simulateReadableStream } from '@mastra/core/test-utils/llm-mock';
+import { createTool } from '@mastra/core/tools';
+import { Memory } from '@mastra/memory';
+import { z } from 'zod';
 import { ROLE_TOOLS } from '../tools/role-tools';
 import { withAgentSecretRedaction } from '../tools/redact-tool-output';
-import { createHeartbeatRuntimeContext } from '../tools/api-client';
+import { createHeartbeatRuntimeContext, tracedAgentFetch } from '../tools/api-client';
 import { buildSpanOutputProcessors } from '../mastra-instance';
+import { createSecretMessageRedactionProcessor } from './secret-message-redaction';
 import { clearKnownSecretValues, registerKnownSecretValues } from './secret-value-redaction';
 
 /**
@@ -19,6 +27,8 @@ import { clearKnownSecretValues, registerKnownSecretValues } from './secret-valu
  */
 const TEST_EMAIL = 'testsuper.fixture@example.invalid';
 const TEST_PASSWORD = 'Fixture-Passw0rd-not-real-9f3a';
+const ADAPTER_TOKEN = 'fixture-adapter-token-0001';
+const HEADER_SECRET = 'Bearer fixture-header-secret';
 const COMPANY_ID = 'company-247a7bf2';
 
 const testSuperRow = {
@@ -28,6 +38,13 @@ const testSuperRow = {
   runtimeConfig: {
     heartbeat: { enabled: true },
     secrets: { TEST_EMAIL, TEST_PASSWORD },
+  },
+  adapterConfig: {
+    harness: 'hermes',
+    mode: 'remote',
+    command: 'hermes run',
+    apiToken: ADAPTER_TOKEN,
+    headers: { Authorization: HEADER_SECRET, Accept: 'application/json' },
   },
 };
 const cyberRow = {
@@ -115,9 +132,16 @@ describe('#100 agent secrets redaction', () => {
     const json = JSON.stringify(result);
     assert.ok(!json.includes(TEST_EMAIL), 'TEST_EMAIL value must not reach the model');
     assert.ok(!json.includes(TEST_PASSWORD), 'TEST_PASSWORD value must not reach the model');
+    assert.ok(!json.includes(ADAPTER_TOKEN), 'adapter apiToken must not reach the model');
+    assert.ok(!json.includes('fixture-header-secret'), 'auth header value must not reach the model');
     const testSuper = result.find((a) => a.name === 'TestSuper')!;
     assert.deepEqual(testSuper.runtimeConfig.secrets, { TEST_EMAIL: '[redacted]', TEST_PASSWORD: '[redacted]' });
     assert.deepEqual(testSuper.runtimeConfig.heartbeat, { enabled: true }, 'non-secret config intact');
+    const adapter = (testSuper as unknown as { adapterConfig: Record<string, unknown> }).adapterConfig;
+    assert.equal(adapter.harness, 'hermes');
+    assert.equal(adapter.command, 'hermes run');
+    assert.equal(adapter.apiToken, '[redacted]');
+    assert.deepEqual(adapter.headers, { Authorization: '[redacted]', Accept: 'application/json' });
   });
 
   it('assembleAgentTools is the choke point: every assembled tool returns redacted runtimeConfig', async (t) => {
@@ -142,7 +166,7 @@ describe('#100 agent secrets redaction', () => {
     } as never)) as Record<string, any>;
     const listed = await tools.listAgentsTool.execute({}, { requestContext: heartbeatContext() });
     const json = JSON.stringify(listed);
-    assert.ok(!json.includes(TEST_PASSWORD) && !json.includes(TEST_EMAIL));
+    assert.ok(!json.includes(TEST_PASSWORD) && !json.includes(TEST_EMAIL) && !json.includes(ADAPTER_TOKEN));
     // Same wrapper on tools that are not agent-specific (e.g. getIdentity / search).
     const identity = await tools.getIdentityTool.execute({}, { requestContext: heartbeatContext() });
     assert.ok(!JSON.stringify(identity).includes(TEST_PASSWORD));
@@ -162,6 +186,7 @@ describe('#100 agent secrets redaction', () => {
     const json = JSON.stringify(exported);
     assert.ok(!json.includes(TEST_EMAIL), 'exported span has no TEST_EMAIL value');
     assert.ok(!json.includes(TEST_PASSWORD), 'exported span has no TEST_PASSWORD value');
+    assert.ok(!json.includes(ADAPTER_TOKEN), 'exported span has no adapter token');
     assert.ok(json.includes('TEST_EMAIL'), 'key names are kept');
   });
 
@@ -193,6 +218,144 @@ describe('#100 agent secrets redaction', () => {
     });
     const exported = await exportToolSpan({}, { stdout: `token=${ownSecret}` });
     assert.deepEqual(exported.output, { stdout: 'token=[REDACTED:OWN_TOKEN]' });
+  });
+
+  it('a wrapped tool scrubs a secret that appears only in free text', async () => {
+    const wrapped = withAgentSecretRedaction({
+      lookup: {
+        execute: async () => ({
+          note: `login ${TEST_EMAIL} / ${TEST_PASSWORD}`,
+          adapterConfig: { harness: 'hermes', apiToken: ADAPTER_TOKEN, command: 'hermes run' },
+        }),
+      },
+    }) as Record<string, { execute: () => Promise<unknown> }>;
+    const result = await wrapped.lookup.execute();
+    const json = JSON.stringify(result);
+    assert.ok(!json.includes(TEST_EMAIL));
+    assert.ok(!json.includes(TEST_PASSWORD));
+    assert.ok(!json.includes(ADAPTER_TOKEN));
+    assert.match(json, /\[REDACTED:TEST_PASSWORD\]/);
+    assert.match(json, /"command":"hermes run"/);
+  });
+
+  it('tool result, stored messages, and the next model prompt contain no secret values', async () => {
+    const prompts: string[] = [];
+    let calls = 0;
+    const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+    const model = new MastraLanguageModelV2Mock({
+      doStream: (async (options: { prompt?: unknown }) => {
+        calls += 1;
+        prompts.push(JSON.stringify(options));
+        const chunks =
+          calls === 1
+            ? [
+                { type: 'stream-start', warnings: [] },
+                { type: 'tool-input-start', id: 'call-1', toolName: 'lookup' },
+                { type: 'tool-input-delta', id: 'call-1', delta: '{}' },
+                { type: 'tool-input-end', id: 'call-1' },
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                { type: 'finish', finishReason: 'tool-calls', usage },
+              ]
+            : [
+                { type: 'stream-start', warnings: [] },
+                { type: 'text-start', id: 't1' },
+                { type: 'text-delta', id: 't1', delta: 'All done.' },
+                { type: 'text-end', id: 't1' },
+                { type: 'finish', finishReason: 'stop', usage },
+              ];
+        return { stream: simulateReadableStream({ chunks }), rawCall: { rawPrompt: null, rawSettings: {} } };
+      }) as never,
+    });
+    // Not wrapped: the output processor has to redact before the result is stored or sent on.
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'test tool',
+      inputSchema: z.object({}).passthrough(),
+      execute: async () => ({
+        note: `login ${TEST_EMAIL} / ${TEST_PASSWORD}`,
+        agent: testSuperRow,
+      }),
+    });
+    const agent = new Agent({
+      id: 'secret-agent',
+      name: 'Secret',
+      instructions: 'Test agent.',
+      model,
+      tools: { lookup },
+      inputProcessors: [createSecretMessageRedactionProcessor()],
+      outputProcessors: [createSecretMessageRedactionProcessor()],
+    });
+    const storage = new InMemoryStore();
+    const controller = new AgentController({
+      id: 'secret-controller',
+      storage,
+      memory: new Memory({ storage, options: { lastMessages: 20, semanticRecall: false } }),
+      agent,
+      modes: [{ id: 'default', name: 'Default', default: true, defaultModelId: 'stub/stub' }],
+      initialState: { yolo: true },
+      observability,
+    } as never);
+    await controller.init();
+    const session = await controller.createSession({
+      resourceId: 'company-247a7bf2:chat:free',
+      id: 'company-247a7bf2:chat:free',
+      ownerId: controller.id,
+    } as never);
+    await session.thread.create({});
+    const threadId = session.thread.getId();
+    assert.ok(threadId, 'thread bound');
+    await session.sendMessage({ content: 'Look it up' } as never);
+    await observability.flush();
+
+    const secretValues = [TEST_EMAIL, TEST_PASSWORD, ADAPTER_TOKEN, 'fixture-header-secret'];
+    const promptJson = prompts.join('\n');
+    for (const value of secretValues) {
+      assert.ok(!promptJson.includes(value), `model prompt contains ${value}`);
+    }
+    assert.ok(calls >= 2, 'model was called again with the tool result');
+
+    const saved = JSON.stringify(await session.thread.listMessages({ threadId }));
+    for (const value of secretValues) {
+      assert.ok(!saved.includes(value), `stored message contains ${value}`);
+    }
+    assert.match(saved, /\[REDACTED:TEST_PASSWORD\]|\[redacted\]/);
+
+    const trace = JSON.stringify(exporter.ended);
+    for (const value of secretValues) {
+      assert.ok(!trace.includes(value), `trace contains ${value}`);
+    }
+  });
+
+  it('tool HTTP logs do not contain secret values from the request or the error body', async () => {
+    const lines: string[] = [];
+    const origLog = console.log;
+    const origWarn = console.warn;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(' '));
+    };
+    console.warn = (...args: unknown[]) => {
+      lines.push(args.map(String).join(' '));
+    };
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: TEST_PASSWORD, apiToken: ADAPTER_TOKEN }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    try {
+      const response = await tracedAgentFetch('listAgents', heartbeatContext(), '/api/companies/x/agents', {
+        method: 'POST',
+        body: JSON.stringify({ note: TEST_EMAIL, apiToken: ADAPTER_TOKEN, command: 'hermes run' }),
+      });
+      assert.equal(response.status, 500);
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+    }
+    const joined = lines.join('\n');
+    assert.ok(!joined.includes(TEST_EMAIL), 'request log leaked TEST_EMAIL');
+    assert.ok(!joined.includes(TEST_PASSWORD), 'error log leaked TEST_PASSWORD');
+    assert.ok(!joined.includes(ADAPTER_TOKEN), 'log leaked adapter token');
+    assert.match(joined, /hermes run/);
   });
 
   it('values shorter than the minimum length are not value-scrubbed (false-positive guard)', async () => {

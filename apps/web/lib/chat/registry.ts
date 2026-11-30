@@ -309,6 +309,7 @@ export function createChatRequestContext(
     requestingUserId: opts?.requestingUser?.userId,
     requestingUserDisplayName: opts?.requestingUser?.displayName,
     agentRuntimeConfig: agentRecord.runtimeConfig as AgentRuntimeConfig,
+    agentAdapterConfig: agentRecord.adapterConfig,
   }) as ReturnType<typeof createHeartbeatRuntimeContext> & { get: (key: string) => unknown };
 }
 
