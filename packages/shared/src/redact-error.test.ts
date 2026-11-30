@@ -93,3 +93,100 @@ test('M10 combined haystack (all fixtures at once)', () => {
     assert.ok(!out.includes(n), `combined: ${n.slice(0, 8)}… leaked`);
   }
 });
+
+/* ── TB-370-FIX2 ─────────────────────────────────────────────────────────────
+ * A43/M74 (PIN cells for the existing SHOULD-1 rule), A44/M75 (new internal
+ * endpoints, contract rev4) and A45/M76 (A26 forms drop ordinary values).
+ * One CI-run cell per contract form; each rule was mutant-checked (rule
+ * disabled → its cell fails, restored → green). Fixtures synthetic only.
+ */
+const ORDINARY = 'super' + 'secret' + 'value' + '123'; // the audit's ordinary value
+
+// A43/M74 — RFC1918 / loopback / .local (rule: SHOULD-1 IP + .local).
+test('A43/M74 RFC1918 10/8 is redacted', () => {
+  const out = redactErrorText('connect to 10.1.2.3:5432 refused');
+  assert.ok(!out.includes('10.1.2.3'), `10/8 leaked; got: ${out}`);
+  assert.ok(out.includes(':5432 refused'), 'context survives');
+});
+test('A43/M74 RFC1918 172.16/12 is redacted, 172.32 survives', () => {
+  const out = redactErrorText('peer 172.16.0.1 and 172.31.255.254 down; public 172.32.0.1 ok');
+  assert.ok(!out.includes('172.16.0.1') && !out.includes('172.31.255.254'), `172.16/12 leaked; got: ${out}`);
+  assert.ok(out.includes('172.32.0.1'), '172.32.0.1 is outside 172.16/12 and must survive');
+});
+test('A43/M74 RFC1918 192.168/16 is redacted', () => {
+  const out = redactErrorText('proxy via 192.168.10.5 timed out');
+  assert.ok(!out.includes('192.168.10.5'), `192.168/16 leaked; got: ${out}`);
+});
+test('A43/M74 loopback 127/8 is redacted', () => {
+  const out = redactErrorText('dial 127.0.0.1:1234 and 127.9.9.9 refused');
+  assert.ok(!out.includes('127.0.0.1') && !out.includes('127.9.9.9'), `127/8 leaked; got: ${out}`);
+});
+test('A43/M74 *.local hostnames are redacted', () => {
+  const out = redactErrorText('mDNS at agent-1.local:8788 and db.home.local down; local cache fine');
+  assert.ok(!out.includes('agent-1.local') && !out.includes('db.home.local'), `.local leaked; got: ${out}`);
+  assert.ok(out.includes('local cache fine'), 'the bare word local is ordinary text (M11)');
+});
+
+// A44/M75 — remaining internal endpoints (contract rev4).
+test('A44/M75: localhost is redacted', () => {
+  const out = redactErrorText('connect ECONNREFUSED localhost:3002');
+  assert.ok(!/localhost/i.test(out), `localhost leaked; got: ${out}`);
+  assert.ok(out.includes(':3002'), 'port context survives');
+  const upper = redactErrorText('dial LOCALHOST:5432 refused');
+  assert.ok(!/localhost/i.test(upper), `LOCALHOST leaked; got: ${upper}`);
+  assert.ok(redactErrorText('host localhosty is fine').includes('localhosty'), 'localhosty is not localhost');
+});
+test('A44/M75: IPv6 loopback ::1 is redacted', () => {
+  const out = redactErrorText('dial [::1]:5432 refused and ::1 plain');
+  assert.ok(!out.includes('::1'), `::1 leaked; got: ${out}`);
+});
+test('A44/M75: link-local 169.254/16 incl. 169.254.169.254 is redacted', () => {
+  const out = redactErrorText('link-local 169.254.169.254 metadata and 169.254.1.1; 169.253.1.1 is fine');
+  assert.ok(!out.includes('169.254.169.254') && !out.includes('169.254.1.1'), `169.254/16 leaked; got: ${out}`);
+  assert.ok(out.includes('169.253.1.1'), '169.253.1.1 is outside the range and must survive');
+});
+test('A44/M75: IPv6 ULA fc00::/7 is redacted', () => {
+  const out = redactErrorText('v6 fc00::abcd and fd12:beef::1 and fc00:: unreachable');
+  assert.ok(!out.includes('fc00') && !out.includes('fd12'), `fc00::/7 leaked; got: ${out}`);
+});
+test('A44/M75: IPv6 link-local fe80::/10 is redacted, neighbours survive', () => {
+  const out = redactErrorText('v6 fe80::1 and febf:0::1 and fe80::1%eth0 up');
+  assert.ok(!out.includes('fe80') && !out.includes('febf'), `fe80::/10 leaked; got: ${out}`);
+  const keep = redactErrorText('keep fe00::1 and ff02::2 multicast');
+  assert.ok(keep.includes('fe00::1') && keep.includes('ff02::2'), `out-of-range v6 must survive; got: ${keep}`);
+});
+test('A44/M75: host.docker.internal is redacted', () => {
+  const out = redactErrorText('container talks to host.docker.internal:8000');
+  assert.ok(!/host\.docker\.internal/i.test(out), `host.docker.internal leaked; got: ${out}`);
+});
+test('A44/M75: metadata.google.internal is redacted', () => {
+  const out = redactErrorText('gcp metadata.google.internal returned 404');
+  assert.ok(!/metadata\.google\.internal/i.test(out), `metadata.google.internal leaked; got: ${out}`);
+});
+test('A44/M75: *.ec2.internal is redacted', () => {
+  const out = redactErrorText('aws us-east-1.ec2.internal and db.eu-west-2.ec2.internal timeout');
+  assert.ok(!/ec2\.internal/i.test(out), `*.ec2.internal leaked; got: ${out}`);
+});
+
+// A45/M76 — A26 forms must drop ordinary (low-entropy) values, not just known shapes.
+test('A45/M76: api_key=*** ordinary value is dropped, key name kept', () => {
+  const out = redactErrorText(`config failure api_key=${ORDINARY}`);
+  assert.ok(!out.includes(ORDINARY), `api_key value leaked; got: ${out}`);
+  assert.ok(out.includes('api_key='), 'key name survives');
+});
+test('A45/M76: ?key=*** ordinary value is dropped', () => {
+  const out = redactErrorText(`GET /v1/models?key=${ORDINARY} failed`);
+  assert.ok(!out.includes(ORDINARY), `?key= value leaked; got: ${out}`);
+  assert.ok(out.includes('?key='), 'query key survives');
+});
+test('A45/M76: &key=*** ordinary value is dropped', () => {
+  const out = redactErrorText(`curl https://api.example.test/v1?x=1&key=${ORDINARY}`);
+  assert.ok(!out.includes(ORDINARY), `&key= value leaked; got: ${out}`);
+});
+test('A45/M76: x-api-key colon header drops the value, keeps the name', () => {
+  const out = redactErrorText(`header x-api-key: ${ORDINARY} accepted`);
+  assert.ok(!out.includes(ORDINARY), `x-api-key value leaked; got: ${out}`);
+  assert.ok(/x-api-key:/i.test(out), 'header name survives');
+  const upper = redactErrorText(`X-Api-Key: ${ORDINARY}`);
+  assert.ok(!upper.includes(ORDINARY), `X-Api-Key value leaked; got: ${upper}`);
+});

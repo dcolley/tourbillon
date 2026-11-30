@@ -96,10 +96,15 @@ const SECRET_RULES: ReadonlyArray<SecretRule> = [
   // F8 (URL userinfo + truncation-safe): run via redactUrlCredentials at this point of the
   // pipeline ('://'-windowed), preserving the historical rule ORDER (after F5, before F9).
   { f8: true },
-  // F9: ENV key=value lines whose key names a credential (underscores allowed).
+  // F9: ENV/query key=value lines whose key names a credential (underscores allowed).
   // TB-370-FIX1 (A26 seed): case-INsensitive — provider/engine echoes commonly print
   // lowercase `api_key=…`, `token=…`; the credential name (any case) is kept, the value goes.
-  { probe: ['='], re: /\b([A-Za-z][A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(\S+)/gi },
+  // TB-370-FIX2 (A45/M76): the key PREFIX before the credential word is optional, so the
+  // bare forms `?key=<v>` / `&key=<v>` drop ordinary (low-entropy) values too — the value
+  // is redacted on shape, never on entropy.
+  { probe: ['='], re: /\b([A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(?!\[redacted\])(\S+)/gi },
+  // TB-370-FIX2 (A45/M76): colon-header form `x-api-key: <v>` — the name stays, the value goes.
+  { probe: ['x-api-key', 'X-Api-Key', 'X-API-KEY'], re: /\b(x-api-key[ \t]*:[ \t]*)(?!\[redacted\])\S+/gi },
   // SHOULD-4: Slack tokens.
   { probe: ['xox'], re: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g },
   // SHOULD-1: private / loopback addresses and .local hostnames in technical text.
@@ -108,6 +113,18 @@ const SECRET_RULES: ReadonlyArray<SecretRule> = [
   // guard as F8: an unbounded `(?:[A-Za-z0-9-]+\.)+` backtracks quadratically on a long
   // dot-separated run without a trailing "local".
   { probe: ['local'], re: /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}local\b/g },
+  // TB-370-FIX2 (A44/M75, contract rev4): the remaining internal endpoints —
+  // localhost, IPv6 loopback / link-local / ULA, cloud-metadata IP, internal DNS names.
+  { probe: ['localhost', 'Localhost', 'LOCALHOST'], re: /\blocalhost\b/gi },
+  { probe: ['::1'], re: /(?<![0-9A-Fa-f:.])::1(?::[0-9A-Fa-f]{1,4})*(?![0-9A-Fa-f:.])/g },
+  { probe: ['169.254.'], re: /\b169\.254\.\d{1,3}\.\d{1,3}\b/g },
+  // fc00::/7 (ULA): first hextet fc00–ffff rendered as f + c/d + ≤3 hex digits.
+  { probe: [':'], re: /(?<![0-9A-Fa-f:.])f[cd][0-9A-Fa-f]{0,3}(?::[0-9A-Fa-f]{0,4})+(?:[.%][0-9A-Za-z]+)?(?![0-9A-Za-z:])/g },
+  // fe80::/10 (link-local): first hextet fe80–febf.
+  { probe: [':'], re: /(?<![0-9A-Fa-f:.])fe[89ab][0-9A-Fa-f](?::[0-9A-Fa-f]{0,4})+(?:[.%][0-9A-Za-z]+)?(?![0-9A-Za-z:])/g },
+  { probe: ['host.docker.internal', 'Host.docker.internal'], re: /\bhost\.docker\.internal\b/gi },
+  { probe: ['metadata.google.internal', 'Metadata.google.internal'], re: /\bmetadata\.google\.internal\b/gi },
+  { probe: ['ec2.internal', 'EC2.internal'], re: /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}ec2\.internal\b/gi },
 ];
 
 /**
@@ -159,6 +176,10 @@ export function redactErrorText(text: string): string {
       // F9 keeps the ENV key name (any case — TB-370-FIX1).
       if (typeof groups[0] === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(groups[0])) {
         return `${groups[0]}=${REDACTED}`;
+      }
+      // TB-370-FIX2 (A45/M76): x-api-key header form keeps the header name + colon.
+      if (typeof groups[0] === 'string' && /^x-api-key[ \t]*:/i.test(groups[0])) {
+        return `${groups[0]}${REDACTED}`;
       }
       return REDACTED;
     });
