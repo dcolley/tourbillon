@@ -87,6 +87,26 @@ describe('task-runner-369', () => {
     }
   }
 
+
+  it('A/340: a failed terminal park never reports a result (stored result and output stay unannounced)', async () => {
+    const event = await taskRunSettleProgressEvent({
+      ...base,
+      settle: 'waiting_on_user',
+      wakeStatus: 'failed' as never,
+      errorText: 'worker died',
+      resultText: 'OUTPUT-B-from-the-crashing-run',
+      readTaskState: async () => ({
+        status: 'waiting_on_user',
+        notes: 'failure: [runner] parked terminal, lost',
+        result: 'STORED-RESULT-LEAK',
+      }),
+    });
+    assert.equal(event.stage, 'failed');
+    assert.match(event.detail!, /parked terminal/, 'the failure reason rides, not a result');
+    assert.equal(event.detail?.includes('STORED-RESULT-LEAK'), false, 'a failed park never announces the stored result');
+    assert.equal(event.detail?.includes('OUTPUT-B'), false, 'a failed park never announces run output');
+  });
+
   it('N04 (task-runner.ts:234): stored result null falls through to resultText, redacted not leaked', async () => {
     const event = await taskRunSettleProgressEvent({
       ...base,

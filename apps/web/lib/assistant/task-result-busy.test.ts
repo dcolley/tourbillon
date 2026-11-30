@@ -238,6 +238,7 @@ describe('PTTP-4: the busy row clears itself when the timeout elapses', () => {
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     });
     mod.__test__.useChatSendKeyMode = () => ['enter_sends', () => {}];
     const cleared: unknown[] = [];
@@ -327,6 +328,7 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     };
   }
 
