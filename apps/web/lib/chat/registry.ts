@@ -328,7 +328,10 @@ export async function getChatSession(
   const resourceId =
     opts?.resourceId ??
     chatResourceId(agentRecord.companyId, chatContextFromTags(opts?.tags));
-  const requestContext = createChatRequestContext(agentRecord, { threadId: opts?.threadId });
+  // Session context stays thread-less. Task wakes pass their own origin thread
+  // through taskWakeRequestContext; stamping the session thread here would mark
+  // tasks created after Clear chat with the previous thread (MUST-I).
+  const requestContext = createChatRequestContext(agentRecord);
   const session = await controller.createSession({
     resourceId,
     id: chatSessionId(resourceId, opts?.scope),
