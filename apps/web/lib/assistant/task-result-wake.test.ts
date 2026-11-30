@@ -207,15 +207,23 @@ function assertNoFragment(out: string, secret: string, label: string) {
   }
 }
 
-test('RB-4 rev3 (db): a key straddling the 8000 cut leaves no 4-char fragment in the stored result', async () => {
+test('RB-4 rev3 (db): a key straddling the effective cut leaves no 4-char fragment in the stored result', async () => {
   const { prepareStoredChatTaskResult, CHAT_TASK_RESULT_CAP, CHAT_TASK_RESULT_TRUNCATED } = await import('@tourbillon/db');
-  const stored = prepareStoredChatTaskResult(FILL.repeat(7995) + '!' + KEY + ' ok done.'); // key at 7996
+  // The writer reserves the 12-char marker, so the EFFECTIVE cut is 7988: a key at 7984
+  // straddles it (and 8000). This is the slice-before-redact mutant proof: without the
+  // margined redact pass the first 7988 chars keep key[0:4] at 7984..7987.
+  const stored = prepareStoredChatTaskResult(FILL.repeat(7983) + '!' + KEY + ' ok done.'); // key at 7984
   assert.ok(stored.length <= CHAT_TASK_RESULT_CAP);
   assert.ok(stored.endsWith(CHAT_TASK_RESULT_TRUNCATED));
-  assertNoFragment(stored, KEY, 'straddling key@7996');
-  // The placeholder straddles the 8000 cut at 7996 — only its harmless prefix is
-  // visible above the truncation marker; the security property is assertNoFragment.
+  assertNoFragment(stored, KEY, 'straddling key@7984');
+  // The placeholder itself straddles the cut — only its harmless prefix survives above
+  // the marker; the security property is assertNoFragment.
   assert.match(stored, /\[red/);
+  // Gate-mandated position: a key at exactly 7996 (starts past the effective cut) must
+  // also leave no fragment. NOTE (RESULT): at 7996 the placeholder is cut entirely, so
+  // no [redacted] prefix is expected here — fragment-only assertion, honestly labelled.
+  const at7996 = prepareStoredChatTaskResult(FILL.repeat(7995) + '!' + KEY + ' ok done.');
+  assertNoFragment(at7996, KEY, 'key@7996 past-cut');
 });
 
 test('RB-4 rev3 (db): a registered known secret straddling the 8000 cut is scrubbed on the margined window', async () => {
@@ -223,10 +231,13 @@ test('RB-4 rev3 (db): a registered known secret straddling the 8000 cut is scrub
   const { registerKnownSecrets, clearKnownSecrets } = await import('@tourbillon/shared/redact-error');
   registerKnownSecrets([KNOWN]);
   try {
-    const stored = prepareStoredChatTaskResult(FILL.repeat(7995) + '!' + KNOWN + ' ok done.');
+    // Effective cut is 7988 (marker reserved) — straddle that, plus the gate 7996 position.
+    const stored = prepareStoredChatTaskResult(FILL.repeat(7983) + '!' + KNOWN + ' ok done.'); // known at 7984
     assert.ok(stored.length <= CHAT_TASK_RESULT_CAP);
-    assertNoFragment(stored, KNOWN, 'straddling known@7996');
+    assertNoFragment(stored, KNOWN, 'straddling known@7984');
     assert.match(stored, /\[red/);
+    const at7996 = prepareStoredChatTaskResult(FILL.repeat(7995) + '!' + KNOWN + ' ok done.');
+    assertNoFragment(at7996, KNOWN, 'known@7996 past-cut');
     // Same offsets on the 300-char chatTaskFinishUpdate summary path:
     const finish = chatTaskFinishUpdate({ existingNotes: null, status: 'done', result: FILL.repeat(295) + '!' + KEY + ' ok.' });
     assertNoFragment(finish.result ?? '', KEY, 'finish summary straddle');
