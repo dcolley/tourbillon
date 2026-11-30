@@ -87,6 +87,20 @@ describe('task-runner-369', () => {
     }
   }
 
+  it('N04 (task-runner.ts:234): stored result null falls through to resultText, redacted not leaked', async () => {
+    const event = await taskRunSettleProgressEvent({
+      ...base,
+      settle: 'done',
+      resultText: 'done: token sk-tes-mnop and tail',
+      readTaskState: async () => ({ status: 'done', notes: null, result: null }),
+    });
+    assert.equal(event.stage, 'done');
+    assert.ok(event.detail, 'resultText must be announced when the stored result is null');
+    assert.ok(event.detail.includes('[redacted]'), `expected redaction marker in ${JSON.stringify(event.detail)}`);
+    assert.equal(event.detail.includes('sk-tes-mnop'), false, 'secret must not reach event.detail');
+    assertNoFragment(event.detail, 'sk-tes-mnop', 'N04 resultText secret');
+  });
+
   it('RB-4 rev3 (stored-done branch): key straddling the 300 cut leaves no fragment in detail', async () => {
     const event = await taskRunSettleProgressEvent({
       ...base,
