@@ -8,8 +8,6 @@ import * as React from 'react';
 
 export const TASK_RESULT_BUSY_LABEL = 'Checking results…';
 export const TASK_RESULT_BUSY_TIMEOUT_MS = 45_000;
-/** Marker taskProgressSignalPayload writes into a done notice that carries a result. */
-export const TASK_RESULT_BUSY_MARK = 'Result:';
 
 export interface TaskResultBusyItem {
   kind: string;
@@ -17,6 +15,10 @@ export interface TaskResultBusyItem {
   stage?: string;
   text?: string;
   at?: string;
+  /** Set from the signal's hasResult flag, or on the in-flight transient wake. Not the word "Result:". */
+  resultWake?: boolean;
+  /** Live-only marker for a transient result wake. Not a second stored notice. */
+  ephemeral?: boolean;
 }
 
 export interface TaskResultBusyRow {
@@ -34,12 +36,7 @@ export function taskResultBusyRow(
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
     if (!item) continue;
-    if (
-      item.kind === 'notice' &&
-      item.stage === 'done' &&
-      typeof item.text === 'string' &&
-      item.text.includes(TASK_RESULT_BUSY_MARK)
-    ) {
+    if (item.kind === 'notice' && item.stage === 'done' && item.resultWake === true) {
       noticeIndex = i;
       break;
     }

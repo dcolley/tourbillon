@@ -182,6 +182,7 @@ const ItemView = React.memo(function ItemView({ item, widgets, renderProbe }: It
         </details>
       );
     case 'notice': {
+      if (item.ephemeral) return null;
       // TB-363 (A12): a task-progress notice is drawn from the item itself — never inside a tool
       // or reasoning card, never dependent on the model replying. The stage label, the full text
       // (ask for waiting_on_user, reason for failed) and the "reply here" line must be visible.
@@ -200,6 +201,11 @@ const ItemView = React.memo(function ItemView({ item, widgets, renderProbe }: It
           data-stage={item.stage}
         >
           {noticeText}
+          {item.stage === 'done' && item.taskId ? (
+            <a data-notice-expand="" data-task-id={item.taskId} href={`#task-${item.taskId}`}>
+              Show full result
+            </a>
+          ) : null}
           {failedTechnical ? (
             <ErrorDetailsToggle technical={failedTechnical} initiallyOpen={item.detailsOpen} />
           ) : null}

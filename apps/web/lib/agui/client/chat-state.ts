@@ -75,6 +75,13 @@ export interface TaskNoticeItem {
   taskId?: string;
   runId?: string;
   at?: string;
+  /**
+   * PTTP-4: this done notice woke (or is waking) a result turn. The busy row keys on
+   * this flag. A title that happens to contain "Result:" does not.
+   */
+  resultWake?: boolean;
+  /** In-flight transient wake. Rendered as the busy row only, not as a second notice. */
+  ephemeral?: boolean;
 }
 
 export type AgentChatItem =
@@ -594,7 +601,9 @@ function chatItemEqual(a: AgentChatItem, b: AgentChatItem): boolean {
         a.technical === b.technical &&
         a.detailsOpen === b.detailsOpen &&
         a.taskId === b.taskId &&
-        a.runId === b.runId
+        a.runId === b.runId &&
+        a.resultWake === b.resultWake &&
+        a.ephemeral === b.ephemeral
       );
     case 'tool':
       return (

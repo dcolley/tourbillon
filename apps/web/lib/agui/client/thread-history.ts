@@ -177,6 +177,7 @@ interface ParsedTaskProgressAttributes {
   title?: string;
   taskId?: string;
   runId?: string;
+  hasResult?: string;
 }
 
 interface ParsedTaskProgressMetadata {
@@ -199,11 +200,13 @@ function parseAttributes(value: unknown): ParsedTaskProgressAttributes | undefin
   const title = optionalString(value.title);
   const taskId = optionalString(value.taskId);
   const runId = optionalString(value.runId);
+  const hasResult = optionalString(value.hasResult);
   if (stage) attributes.stage = stage;
   if (status) attributes.status = status;
   if (title) attributes.title = title;
   if (taskId) attributes.taskId = taskId;
   if (runId) attributes.runId = runId;
+  if (hasResult) attributes.hasResult = hasResult;
   return Object.keys(attributes).length > 0 ? attributes : undefined;
 }
 
@@ -332,6 +335,7 @@ function taskProgressNoticeItem(message: StoredThreadMessage): AgentChatItem | n
     ...(technical ? { technical } : {}),
     ...(taskId ? { taskId } : {}),
     ...(runId ? { runId } : {}),
+    ...(attrs.hasResult === '1' ? { resultWake: true as const } : {}),
   };
 }
 

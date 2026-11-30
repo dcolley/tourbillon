@@ -1,0 +1,125 @@
+/**
+ * PTTP-4: the done notice shows a short result and an expand link for THIS task.
+ * Failed notices keep the friendly line, with the raw text only behind the toggle.
+ */
+import { describe, it, before } from 'node:test';
+import assert from 'node:assert/strict';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { initialAgentChatState, type AgentChatItem, type AgentChatState } from '../../lib/agui/client/chat-state';
+import { chatItemsFromStoredMessages, type StoredThreadMessage } from '../../lib/agui/client/thread-history';
+import { taskProgressSignalPayload } from '@tourbillon/mastra/concierge-signal';
+
+type View = typeof import('./agent-chat');
+let AgentChatView: View['AgentChatView'];
+
+const SECRET = 'sk-test-abcdefghij';
+const noop = () => {};
+
+function viewProps(state: Partial<AgentChatState>) {
+  return {
+    phase: 'ready' as const,
+    setupError: null,
+    state: { ...initialAgentChatState, ...state },
+    draft: '',
+    onDraftChange: noop,
+    onSend: noop,
+    onSteer: noop,
+    onStop: noop,
+    onToolDecision: noop,
+    onDismissError: noop,
+  };
+}
+
+function storedNotice(taskId: string, detail: string): StoredThreadMessage {
+  const payload = taskProgressSignalPayload({
+    companyId: 'c',
+    agentId: 'a',
+    chatTaskId: taskId,
+    runId: 'r',
+    title: 'Ship the runbook',
+    stage: 'done',
+    status: 'succeeded',
+    detail,
+  });
+  return {
+    id: `msg-${taskId}`,
+    role: 'signal',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    content: {
+      metadata: {
+        signal: {
+          tagName: 'task-progress',
+          type: 'done',
+          contents: payload.contents,
+          attributes: payload.attributes,
+        },
+      },
+    },
+  } as StoredThreadMessage;
+}
+
+describe('agent-chat notice result render', () => {
+  before(async () => {
+    (globalThis as { React?: unknown }).React = React;
+    ({ AgentChatView } = await import('./agent-chat'));
+  });
+
+  it('M13: each done notice expands the task it belongs to', () => {
+    const items = chatItemsFromStoredMessages([
+      storedNotice('task-a', 'RESULT-A'),
+      storedNotice('task-b', 'RESULT-B'),
+    ]);
+    const html = renderToStaticMarkup(
+      React.createElement(AgentChatView, viewProps({ items: items as AgentChatItem[] })),
+    );
+    assert.match(html, /Result: RESULT-A/);
+    assert.match(html, /Result: RESULT-B/);
+    assert.match(html, /data-notice-expand=""[^>]*data-task-id="task-a"/);
+    assert.match(html, /data-notice-expand=""[^>]*data-task-id="task-b"/);
+    const wakes = items.filter((item) => (item as { resultWake?: boolean }).resultWake);
+    assert.equal(wakes.length, 2);
+  });
+
+  it('M2: a long result is not dumped into the transcript', () => {
+    const items = chatItemsFromStoredMessages([storedNotice('task-long', 'Z'.repeat(4000))]);
+    const html = renderToStaticMarkup(
+      React.createElement(AgentChatView, viewProps({ items: items as AgentChatItem[] })),
+    );
+    assert.equal(html.includes('Z'.repeat(400)), false);
+    assert.match(html, /data-notice-expand=""/);
+  });
+
+  it('M14: a failed notice shows a friendly line and hides the secret behind the toggle', () => {
+    const payload = taskProgressSignalPayload({
+      companyId: 'c',
+      agentId: 'a',
+      chatTaskId: 'task-f',
+      runId: 'r',
+      title: 'Ship the runbook',
+      stage: 'failed',
+      status: 'failed',
+      detail: `worker died ${SECRET}. Tell the human it failed; do NOT present it as a question.`,
+    });
+    const item: AgentChatItem = {
+      kind: 'notice',
+      id: 'n-fail',
+      noticeKind: 'task-progress',
+      stage: 'failed',
+      text: payload.contents,
+      technical: payload.metadata?.technical ?? payload.technical,
+      taskId: 'task-f',
+      detailsOpen: true,
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(AgentChatView, viewProps({ items: [item] })),
+    );
+    assert.match(html, /FAILED/);
+    assert.equal(html.includes(SECRET), false);
+    const visible = html.replace(/<[^>]*data-error-details(?!-toggle)[^>]*>[\s\S]*?<\/[^>]+>/g, '');
+    assert.equal(visible.includes('Tell the human'), false);
+    assert.equal(visible.includes('do NOT present'), false);
+    assert.match(html, /data-error-details/);
+    assert.match(html, /\[redacted\]/);
+  });
+});
