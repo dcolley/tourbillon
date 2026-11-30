@@ -998,6 +998,12 @@ export async function buildFixture(opts: {
       : []),
   ];
 
+  const mem = process.memoryUsage();
+  tnTrace('fixture:memory', {
+    rss: mem.rss,
+    heapUsed: mem.heapUsed,
+    external: mem.external,
+  });
   const rows = await db.select().from(agents);
   const recordA = rows.find((r) => r.id === agentId)!;
   const recordB = rows.find((r) => r.id === agentIdB)!;
@@ -1173,6 +1179,26 @@ export async function buildFixture(opts: {
       await pool.query('delete from companies where id = any($1)', [[companyId, companyIdB, bystanderCompanyId]]).catch(() => {});
       await pool.query('delete from llm_providers where id = $1', [providerId]).catch(() => {});
       await pool.end().catch(() => {});
+      // Each fixture builds new controllers and persist-path Agents. Leaving them in the
+      // process caches retains every prior agent (tools, instructions, sessions) and the
+      // certification process is killed before the later cells run.
+      const controllers = [controllerA, controllerB, controllerC].filter(Boolean);
+      await Promise.all(
+        controllers.map(async (controller) => {
+          try {
+            await (controller as { destroy?: () => Promise<void> }).destroy?.();
+          } catch {
+            /* already stopped */
+          }
+        }),
+      );
+      try {
+        const registry = await import('@/lib/chat/registry');
+        registry.clearChatControllerCache();
+        registry.clearChatAgentCache();
+      } catch {
+        /* registry may be unavailable in a stripped fixture */
+      }
     },
   };
   return fixture;

@@ -142,10 +142,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     cwd: WEB_ROOT,
     encoding: 'utf8',
     env: process.env,
+    maxBuffer: 64 * 1024 * 1024,
   });
   const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   process.stdout.write(result.stdout ?? '');
   process.stderr.write(result.stderr ?? '');
+  if (result.status !== 0) {
+    console.error(
+      `TN-RUNNER: status=${result.status ?? 'null'} signal=${result.signal ?? 'null'} error=${result.error ? result.error.message : 'none'}`,
+    );
+  }
 
   const tap = parseTap(combined);
   if (outDir) writeFileSync(join(outDir, 'tap-summary.json'), JSON.stringify(tap, null, 2));

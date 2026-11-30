@@ -62,6 +62,11 @@ export function clearChatControllerCache(): void {
   cache.clear();
 }
 
+/** Drop persist-path Agents cached per agent id. The certification suite builds a new pair per fixture. */
+export function clearChatAgentCache(): void {
+  globalForChat.tourbillonChatAgents?.clear();
+}
+
 /**
  * Invalidate all cached chat controllers for a specific agent.
  * Called after agent model/provider settings change so the next chat uses fresh config.
