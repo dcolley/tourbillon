@@ -1,8 +1,8 @@
 /**
  * #114: `X-Paperclip-Run-Id` must never replace the signed run identity.
  *
- * Exercises the three agent write routes that used to read the header (issue checkout, issue
- * comment create, issue PATCH) through the real handlers + real token auth, with an in-memory db
+ * Exercises the agent write routes that read the header (issue checkout, issue comment create,
+ * issue PATCH, and #115 confirmation create) through the real handlers + real token auth, with an in-memory db
  * (MOCKED persistence, not Postgres). For every route: token for run A plus a header naming
  * another real run (same agent / other agent same company / other company / finished / unknown /
  * empty) → fixed 403 `run_id_mismatch` and the whole store is byte-identical afterwards (no lock,
@@ -101,6 +101,11 @@ const routes: Record<string, { method: string; path: (id: string) => string; bod
   checkout: { method: 'POST', path: (id) => `/api/issues/${id}/checkout`, body: { agentId: 'agent-a1', expectedStatuses: ['todo', 'in_progress'] } },
   comment: { method: 'POST', path: (id) => `/api/issues/${id}/comments`, body: { body: 'synthetic comment 114' } },
   patch: { method: 'PATCH', path: (id) => `/api/issues/${id}`, body: { status: 'in_review', assigneeAgentId: 'agent-a2', comment: 'synthetic 114' } },
+  interactions: {
+    method: 'POST',
+    path: (id) => `/api/issues/${id}/interactions`,
+    body: { type: 'request_confirmation', question: 'Confirm synthetic 114?', context: 'run-id header coverage' },
+  },
 };
 
 async function call(route: keyof typeof routes, issueId: string, token: string, header?: string) {
@@ -151,6 +156,7 @@ describe('#114 X-Paperclip-Run-Id never replaces the signed run id', () => {
     routes.checkout.handler = (await import('../../app/api/issues/[issueId]/checkout/route')).POST as Handler;
     routes.comment.handler = (await import('../../app/api/issues/[issueId]/comments/route')).POST as Handler;
     routes.patch.handler = (await import('../../app/api/issues/[issueId]/route')).PATCH as Handler;
+    routes.interactions.handler = (await import('../../app/api/issues/[issueId]/interactions/route')).POST as Handler;
   });
 
   beforeEach(() => {
