@@ -8,7 +8,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { taskProgressSignalPayload } from '@tourbillon/mastra/concierge-signal';
-import { initialAgentChatState, type AgentChatItem, type AgentChatState } from '../agui/client/chat-state';
+import { appendTaskResultWake, initialAgentChatState, type AgentChatItem, type AgentChatState } from '../agui/client/chat-state';
 import { bootLinkedom } from '../../components/assistant/linkedom-test-dom';
 import {
   TASK_RESULT_BUSY_LABEL,
@@ -124,7 +124,7 @@ describe('PTTP-4: task-result busy row', () => {
     );
   });
 
-  it('AgentChatView draws the busy row only when one is supplied', async () => {
+  it('AgentChatView draws the busy row only when one is supplied', { timeout: 10_000 }, async () => {
     (globalThis as { React?: unknown }).React = React;
     const { AgentChatView } = await import('../../components/assistant/agent-chat');
     const shown = renderToStaticMarkup(
@@ -162,7 +162,7 @@ describe('PTTP-4: the busy row clears itself when the timeout elapses', () => {
     if (restore) await restore();
   });
 
-  it('BUSY-5: unmount clears the busy timer', async () => {
+  it('BUSY-5: unmount clears the busy timer', { timeout: 10_000 }, async () => {
     const cleared: unknown[] = [];
     const orig = globalThis.clearTimeout;
     globalThis.clearTimeout = ((id: unknown) => {
@@ -187,7 +187,7 @@ describe('PTTP-4: the busy row clears itself when the timeout elapses', () => {
     }
   });
 
-  it('drops the row once the timeout fires, with no new message', async () => {
+  it('drops the row once the timeout fires, with no new message', { timeout: 10_000 }, async () => {
     function Probe() {
       const row = useTaskResultBusy([notice()], false);
       return React.createElement('p', { 'data-busy': row ? 'on' : 'off' }, row?.label ?? '');
@@ -207,7 +207,7 @@ describe('PTTP-4: the busy row clears itself when the timeout elapses', () => {
     assert.equal(host?.querySelector('[data-busy="off"]')?.textContent, '');
   });
 
-  it('BUSY timeout: AgentChat drops the row at 45s and unmount clears the timer', async () => {
+  it('BUSY timeout: AgentChat drops the row at 45s and unmount clears the timer', { timeout: 10_000 }, async () => {
     const mod = await import('../../components/assistant/agent-chat');
     const originals = { useAgentChat: mod.__test__.useAgentChat, useChatSendKeyMode: mod.__test__.useChatSendKeyMode };
     const state = {
@@ -259,7 +259,7 @@ describe('PTTP-4: the busy row clears itself when the timeout elapses', () => {
       await act(async () => {
         mock.timers.tick(1);
       });
-      assert.equal(host?.querySelector('[data-item="busy"]'), null);
+      assert.equal(host?.querySelectorAll('[data-item="busy"]').length, 0, 'busy row gone at 45s');
       state.items = [
         {
           kind: 'notice',
@@ -368,38 +368,50 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
     });
   }
 
-  it('BUSY-1a: the row appears through AgentChat', async () => {
+  it('BUSY-1a: the row appears through AgentChat', { timeout: 10_000 }, async () => {
     await show([wake('n1')]);
     const node = document.querySelector('[data-item="busy"][data-busy="task-result"]');
     assert.equal(node?.textContent, TASK_RESULT_BUSY_LABEL);
   });
 
-  it('BUSY-1b: a title-only tool line plus the transient wake shows one row', async () => {
-    await show([
-      wake('tool-line', { resultWake: false, text: 'Background task done: "Ship the runbook".' }),
-      wake('transient', { ephemeral: true, text: '' }),
-    ]);
+  it('BUSY-1b: a title-only tool line plus the REAL reducer result wake shows one row', { timeout: 10_000 }, async () => {
+    // TB-384 MUST-O: the transient item comes from the real chat-state reducer
+    // (appendTaskResultWake — what handleTaskNotice runs for a resultWake poke), not a
+    // hand-built literal. Killer "producer never sets ephemeral/resultWake": dropping either
+    // flag kills this leaf (no row, or a SECOND transcript notice instead of none).
+    const seeded = appendTaskResultWake(
+      {
+        ...initialAgentChatState,
+        items: [wake('tool-line', { resultWake: false, text: 'Background task done: "Ship the runbook".' })],
+      },
+      { taskId: 'task-1', runId: 'r1' },
+    );
+    const produced = seeded.items.find((i) => i.kind === 'notice' && i.id === 'transient-result:task-1:r1');
+    assert.equal(produced !== undefined, true, 'reducer produced the marker item');
+    assert.equal((produced as { ephemeral?: boolean }).ephemeral, true, 'producer sets ephemeral');
+    assert.equal((produced as { resultWake?: boolean }).resultWake, true, 'producer sets resultWake');
+    await show(seeded.items);
     const rows = document.querySelectorAll('[data-item="busy"][data-busy="task-result"]');
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.textContent, TASK_RESULT_BUSY_LABEL);
     assert.equal(document.querySelectorAll('[data-item="notice"]').length, 1);
   });
 
-  it('BUSY-2a: the reply in the same render removes the row', async () => {
+  it('BUSY-2a: the reply in the same render removes the row', { timeout: 10_000 }, async () => {
     await show([
       wake('n1'),
       { kind: 'assistant', id: 'a1', text: 'Here is the summary.', streaming: false },
     ]);
-    assert.equal(document.querySelector('[data-item="busy"]'), null);
+    assert.equal(document.querySelectorAll('[data-item="busy"]').length, 0, 'busy row gone after the reply');
   });
 
-  it('BUSY-2b: a chat error removes the row and the error UI shows', async () => {
+  it('BUSY-2b: a chat error removes the row and the error UI shows', { timeout: 10_000 }, async () => {
     await show([wake('n1')], { error: { kind: 'run', message: 'the run failed' } });
-    assert.equal(document.querySelector('[data-item="busy"]'), null);
+    assert.equal(document.querySelectorAll('[data-item="busy"]').length, 0, 'busy row gone on error');
     assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /the run failed/);
   });
 
-  it('BUSY-3: two result wakes are one row, and a later reply clears it', async () => {
+  it('BUSY-3: two result wakes are one row, and a later reply clears it', { timeout: 10_000 }, async () => {
     await show([wake('n1', { taskId: 'task-1' }), wake('n2', { taskId: 'task-2' })]);
     assert.equal(document.querySelectorAll('[data-item="busy"]').length, 1);
     const node = document.querySelector('[data-item="busy"]');
@@ -408,11 +420,11 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
       wake('n2', { taskId: 'task-2', at: AT }),
       { kind: 'assistant', id: 'a1', text: 'Both done.', streaming: false },
     ]);
-    assert.equal(document.querySelector('[data-item="busy"]'), null);
-    assert.ok(node);
+    assert.equal(document.querySelectorAll('[data-item="busy"]').length, 0, 'busy row gone after both replies');
+    assert.equal(node !== undefined && node !== null, true);
   });
 
-  it('BUSY-4: a user send and a title containing Result: do not show a row', async () => {
+  it('BUSY-4: a user send and a title containing Result: do not show a row', { timeout: 10_000 }, async () => {
     await show([
       wake('n1'),
       { kind: 'user', id: 'u1', text: 'post the results here', mode: 'run', delivery: 'delivered' },
@@ -422,17 +434,17 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
       { kind: 'user', id: 'u1', text: 'post the results here', mode: 'run', delivery: 'delivered' },
       { kind: 'assistant', id: 'a1', text: 'On it.', streaming: false },
     ]);
-    assert.equal(document.querySelector('[data-item="busy"]'), null);
+    assert.equal(document.querySelectorAll('[data-item="busy"]').length, 0, 'no row for a plain send + reply');
     await show([
       wake('title', {
         resultWake: false,
         text: 'Background task done: "Result: the ship".',
       }),
     ]);
-    assert.equal(document.querySelector('[data-item="busy"]'), null);
+    assert.equal(document.querySelectorAll('[data-item="busy"]').length, 0, 'title containing Result: never shows the row');
   });
 
-  it('BUSY-6: the composer stays usable and the row is not inside it', async () => {
+  it('BUSY-6: the composer stays usable and the row is not inside it', { timeout: 10_000 }, async () => {
     sent.length = 0;
     await show([wake('n1')]);
     const box = document.querySelector('[data-item="busy"]');
@@ -456,7 +468,7 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
     assert.deepEqual(sent, ['post the results here']);
   });
 
-  it('BUSY-7: the same busy label does not redraw the transcript', async () => {
+  it('BUSY-7: the same busy label does not redraw the transcript', { timeout: 10_000 }, async () => {
     const { AgentChatView } = await import('../../components/assistant/agent-chat');
     const probe = { transcript: () => { counts.transcript += 1; } };
     const props = {
@@ -488,7 +500,7 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
     assert.equal(document.querySelector('[data-item="busy"]')?.textContent, TASK_RESULT_BUSY_LABEL);
   });
 
-  it('BUSY-8: the busy node is the fixed label and contains no secret', async () => {
+  it('BUSY-8: the busy node is the fixed label and contains no secret', { timeout: 10_000 }, async () => {
     const secret = 'sk-test-abcdefghij';
     await show([wake('n1', { text: `Background task done. Result: ${secret}` })]);
     const node = document.querySelector('[data-item="busy"]');

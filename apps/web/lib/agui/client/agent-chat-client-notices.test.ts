@@ -220,4 +220,23 @@ describe('TB-363 open-page notice delivery (agent-chat-client)', () => {
       delete (globalThis as Record<string, unknown>).document;
     }
   });
+
+  // PTTP-4 (TB-384 MUST-O): the transient result wake — no stored row exists, so the poke
+  // itself must produce the busy marker THROUGH the chat-state reducer, exactly once.
+  it('transient resultWake poke yields one ephemeral busy item (idempotent, never fabricated)', async () => {
+    const { client } = resumable(runAndControls());
+    client.handleTaskNotice({ threadId: THREAD, taskId: 'task-1', runId: 'run-1', resultWake: true });
+    const ephem = () => notices(client.getState()).filter((i) => i.ephemeral === true);
+    assert.equal(ephem().length, 1, 'poke produced exactly one ephemeral item');
+    assert.equal(ephem()[0]?.resultWake, true, 'producer sets resultWake');
+    assert.equal(ephem()[0]?.id, 'transient-result:task-1:run-1');
+    assert.equal(ephem()[0]?.stage, 'done');
+    client.handleTaskNotice({ threadId: THREAD, taskId: 'task-1', runId: 'run-1', resultWake: true });
+    assert.equal(ephem().length, 1, 'idempotent by taskId+runId');
+    client.handleTaskNotice({ threadId: THREAD, taskId: 'task-2', runId: 'run-2' });
+    assert.equal(ephem().length, 1, 'a stored-row poke fabricates no marker');
+    client.handleTaskNotice({ threadId: 'other-thread', taskId: 'task-3', runId: 'run-3', resultWake: true });
+    assert.equal(ephem().length, 1, 'a poke for another thread is ignored');
+    client.dispose();
+  });
 });

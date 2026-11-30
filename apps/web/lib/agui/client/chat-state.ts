@@ -84,6 +84,36 @@ export interface TaskNoticeItem {
   ephemeral?: boolean;
 }
 
+/**
+ * PTTP-4 (TB-384 MUST-O): the REAL producer of the transient result-wake marker. When the
+ * bridge delivered a transient runner-done-with-result (tool line already landed, so no
+ * second notice row is stored), the `chat_task_notice` poke carries `resultWake` — and since
+ * no row was persisted, the history merge can never surface it. This reducer turns the poke
+ * into exactly one ephemeral notice item (idempotent by taskId+runId; returns the SAME state
+ * when that item exists), which AgentChat renders only as the busy row (transcript skips
+ * `ephemeral`). The busy-row lifecycle (reply / error / timeout clear) is task-result-busy.
+ */
+export function appendTaskResultWake(
+  state: AgentChatState,
+  poke: { taskId?: string; runId?: string },
+): AgentChatState {
+  const id = `transient-result:${poke.taskId ?? ''}:${poke.runId ?? ''}`;
+  if (state.items.some((it) => it.kind === 'notice' && it.id === id)) return state;
+  const item: TaskNoticeItem = {
+    kind: 'notice',
+    id,
+    noticeKind: 'task-progress',
+    stage: 'done',
+    text: '',
+    taskId: poke.taskId,
+    runId: poke.runId,
+    at: new Date().toISOString(),
+    resultWake: true,
+    ephemeral: true,
+  };
+  return { ...state, items: [...state.items, item] };
+}
+
 export type AgentChatItem =
   | { kind: 'user'; id: string; text: string; mode: 'run' | 'followUp' | 'steer'; delivery: UserMessageDelivery; at?: string }
   | TaskNoticeItem

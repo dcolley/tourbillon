@@ -48,6 +48,7 @@ import { readAguiEvents, type AguiClientEvent } from './sse';
 import {
   AGUI_CLIENT_CUSTOM,
   applyRunEvent,
+  appendTaskResultWake,
   endRun,
   initialAgentChatState,
   liveItemAt,
@@ -957,9 +958,22 @@ export class AgentChatClient {
    * messages now, retrying briefly because the signal row is persisted asynchronously right
    * after the poke.
    */
-  handleTaskNotice(target: { threadId?: string; agentId?: string }): void {
+  handleTaskNotice(target: {
+    threadId?: string;
+    agentId?: string;
+    taskId?: string;
+    runId?: string;
+    resultWake?: boolean;
+  }): void {
     if (this.disposed) return;
     if (target.threadId && target.threadId !== this.opts.threadId) return;
+    // PTTP-4 (TB-384 MUST-O): a transient done-with-result stores NO row — the merge can
+    // never surface it, so the poke itself is the producer: the chat-state reducer appends
+    // the single ephemeral resultWake item (idempotent by taskId+runId), rendered only as
+    // the busy row and cleared by reply / error / the 45s timeout (task-result-busy).
+    if (target.resultWake === true) {
+      this.update((s) => appendTaskResultWake(s, { taskId: target.taskId, runId: target.runId }));
+    }
     if (this.active || this.starting) {
       this.pendingNotice = true;
       return;

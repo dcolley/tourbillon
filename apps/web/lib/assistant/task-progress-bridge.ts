@@ -569,7 +569,7 @@ export function buildTaskProgressBridgeDeps(wiring: TaskProgressBridgeWiring = {
     getAgent: wiring.getAgent ?? getAgent,
     getTaskOrigin: wiring.getTaskOrigin ?? ((event) => getTaskOriginFromDb(event)),
     deliver: wiring.deliver ?? realDeliver,
-    notify: wiring.notify ?? ((event, threadId) => publishTaskProgressNoticeOnSse(event, threadId)),
+    notify: wiring.notify ?? ((event, threadId, info) => publishTaskProgressNoticeOnSse(event, threadId, info)),
     claimEvent: (event) => claimClient.claim(taskProgressClaimKey(event), TASK_PROGRESS_CLAIM_TTL_SECONDS),
     unclaim: claimClient.unclaim
       ? async (event) => {
@@ -625,10 +625,29 @@ export function createOwnedNoticePublisher(
 /** Lazily-created process-wide notice publisher (production path; tests inject `notify`). */
 let defaultNoticeClient: { publish(channel: string, message: string): Promise<number>; quit(): Promise<void> } | null = null;
 
-export async function publishTaskProgressNoticeOnSse(event: TaskProgressEvent, threadId: string): Promise<void> {
-  const { TASK_PROGRESS_NOTICE_SSE_TYPE } = await import('@tourbillon/shared/types');
+export async function publishTaskProgressNoticeOnSse(
+  event: TaskProgressEvent,
+  threadId: string,
+  info?: { resultWake?: boolean },
+): Promise<void> {
   defaultNoticeClient ??= createOwnedNoticePublisher();
-  const payload = JSON.stringify({
+  const payload = JSON.stringify(await taskProgressNoticePoke(event, threadId, info));
+  await defaultNoticeClient.publish(`sse:${event.companyId}`, payload);
+}
+
+/**
+ * PTTP-4 (TB-384 MUST-O): the poke wire shape, as a pure function so the REAL producer is
+ * pinnable in CI. A transient done-with-result carries `resultWake` (+ `taskId`): no notice
+ * row was stored for it, so the live client's only path to the busy marker is this poke
+ * through `handleTaskNotice` → `chat-state.appendTaskResultWake`.
+ */
+export async function taskProgressNoticePoke(
+  event: TaskProgressEvent,
+  threadId: string,
+  info?: { resultWake?: boolean },
+): Promise<Record<string, unknown>> {
+  const { TASK_PROGRESS_NOTICE_SSE_TYPE } = await import('@tourbillon/shared/types');
+  return {
     type: TASK_PROGRESS_NOTICE_SSE_TYPE,
     companyId: event.companyId,
     agentId: event.agentId,
@@ -636,8 +655,8 @@ export async function publishTaskProgressNoticeOnSse(event: TaskProgressEvent, t
     runId: event.runId,
     stage: event.stage,
     threadId,
-  });
-  await defaultNoticeClient.publish(`sse:${event.companyId}`, payload);
+    ...(info?.resultWake ? { resultWake: true, taskId: event.chatTaskId } : {}),
+  };
 }
 
 /**
