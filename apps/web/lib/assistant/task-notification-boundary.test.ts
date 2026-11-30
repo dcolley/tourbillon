@@ -1506,7 +1506,7 @@ async function tn364Cell(
   }
 }
 
-test("TN-TB364-A2-FAILED-PERSIST", { timeout: 120_000 }, async (t) => {
+test('TN-TB364-A2-FAILED-PERSIST', { timeout: 120_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A2-FAILED-PERSIST")) return;
   await tn364Cell("TN-TB364-A2-FAILED-PERSIST", async (f) => {
     f.userSession.thread.switch({ threadId: f.t1 });
@@ -1549,7 +1549,7 @@ test("TN-TB364-A2-FAILED-PERSIST", { timeout: 120_000 }, async (t) => {
   });
 });
 
-test("TN-TB364-A7-KEY-RACE", { timeout: 120_000 }, async (t) => {
+test('TN-TB364-A7-KEY-RACE', { timeout: 120_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A7-KEY-RACE")) return;
   await tn364Cell("TN-TB364-A7-KEY-RACE", async (f) => {
     f.userSession.thread.switch({ threadId: f.t1 });
@@ -1590,7 +1590,7 @@ test("TN-TB364-A7-KEY-RACE", { timeout: 120_000 }, async (t) => {
   });
 });
 
-test("TN-TB364-A12-ORDER", { timeout: 150_000 }, async (t) => {
+test('TN-TB364-A12-ORDER', { timeout: 150_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A12-ORDER")) return;
   await tn364Cell("TN-TB364-A12-ORDER", async (f) => {
     f.userSession.thread.switch({ threadId: f.t1 });
@@ -1646,7 +1646,7 @@ test("TN-TB364-A12-ORDER", { timeout: 150_000 }, async (t) => {
   });
 });
 
-test("TN-TB364-A23-CAP-PERSIST", { timeout: 120_000 }, async (t) => {
+test('TN-TB364-A23-CAP-PERSIST', { timeout: 120_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A23-CAP-PERSIST")) return;
   await tn364Cell("TN-TB364-A23-CAP-PERSIST", async (f) => {
     f.userSession.thread.switch({ threadId: f.t1 });
@@ -1703,7 +1703,7 @@ test("TN-TB364-A23-CAP-PERSIST", { timeout: 120_000 }, async (t) => {
   });
 });
 
-test("TN-TB364-A28-QUEUE-PERSIST", { timeout: 120_000 }, async (t) => {
+test('TN-TB364-A28-QUEUE-PERSIST', { timeout: 120_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A28-QUEUE-PERSIST")) return;
   await tn364Cell("TN-TB364-A28-QUEUE-PERSIST", async (f) => {
     f.userSession.thread.switch({ threadId: f.t1 });
@@ -1738,7 +1738,7 @@ test("TN-TB364-A28-QUEUE-PERSIST", { timeout: 120_000 }, async (t) => {
   });
 });
 
-test("TN-TB364-A30-RETRY-BUSY-NOTICE", { timeout: 150_000 }, async (t) => {
+test('TN-TB364-A30-RETRY-BUSY-NOTICE', { timeout: 150_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A30-RETRY-BUSY-NOTICE")) return;
   await bridgeReset();
   await bridgeStart();
@@ -1783,7 +1783,7 @@ test("TN-TB364-A30-RETRY-BUSY-NOTICE", { timeout: 150_000 }, async (t) => {
   }
 });
 
-test("TN-TB364-A35-DISCARD-CONTEXT", { timeout: 150_000 }, async (t) => {
+test('TN-TB364-A35-DISCARD-CONTEXT', { timeout: 150_000 }, async (t) => {
   if (await skipIfIncompatible(t, "TN-TB364-A35-DISCARD-CONTEXT")) return;
   await tn364Cell("TN-TB364-A35-DISCARD-CONTEXT", async (f) => {
     f.userSession.thread.switch({ threadId: f.t1 });
