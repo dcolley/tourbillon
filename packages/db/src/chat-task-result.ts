@@ -2,7 +2,7 @@
  * PTTP-4 (#369): bounds for a chat task's stored result and the notice that announces it.
  * The column stays nullable text (migration 0026). The cap is applied in the writers.
  */
-import { redactSecrets } from '@tourbillon/shared/redact-error';
+import { REDACT_MARGIN_CHARS, redactSecrets } from '@tourbillon/shared/redact-error';
 
 /** Stored `chat_tasks.result` cap (MUST-S4). */
 export const CHAT_TASK_RESULT_CAP = 8000;
@@ -19,7 +19,9 @@ export function prepareStoredChatTaskResult(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   const over = trimmed.length > CHAT_TASK_RESULT_CAP;
-  const slice = over ? trimmed.slice(0, CHAT_TASK_RESULT_CAP) : trimmed;
+  // RB-4 (rev3): the redactor sees a MARGINED window (cap + margin) — a secret
+  // straddling the 8000 cut is replaced BEFORE the cut, never leaked as a prefix.
+  const slice = over ? trimmed.slice(0, CHAT_TASK_RESULT_CAP + REDACT_MARGIN_CHARS) : trimmed;
   let redacted = redactSecrets(slice);
   if (!over) return redacted;
   const room = CHAT_TASK_RESULT_CAP - CHAT_TASK_RESULT_TRUNCATED.length;

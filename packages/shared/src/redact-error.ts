@@ -106,6 +106,26 @@ export function redactSecrets(text: string): string {
 }
 
 /**
+ * RB-4 (rev3) margin: the input window handed to the redactor extends this many
+ * characters PAST the cap, so a secret straddling the cut is seen in full and
+ * replaced BEFORE the cut is taken. Must exceed the longest secret shape.
+ */
+export const REDACT_MARGIN_CHARS = 1024;
+
+/**
+ * RB-4 (rev3): bound the input with a margin, REDACT, THEN cut —
+ * `clamp(redact(raw.slice(0, cap + margin)), cap)`. Registered known-secret values
+ * are matched on the margined window, so nothing that was redacted can have its
+ * prefix restored by the cut (the old slice-first order let a straddling key leak
+ * below the rule's minimum length).
+ */
+export function redactThenClamp(text: string, cap: number, margin: number = REDACT_MARGIN_CHARS): string {
+  if (typeof text !== 'string' || text.length === 0) return '';
+  const bounded = redactSecrets(text.slice(0, cap + margin));
+  return bounded.length > cap ? bounded.slice(0, cap) : bounded;
+}
+
+/**
  * Redact secret material from technical text, THEN clamp to TECHNICAL_MAX_CHARS.
  * Never blanks ordinary text: a string without secret material passes through unchanged
  * apart from the cap (MUST-7 / M11).

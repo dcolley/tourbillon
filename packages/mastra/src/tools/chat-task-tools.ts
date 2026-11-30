@@ -44,7 +44,7 @@ import {
   type ChatTaskScope,
 } from '@tourbillon/db';
 import { resolveTaskRunnerSettings, createTraceLogger, type CompanySettings } from '@tourbillon/shared';
-import { redactErrorText } from '@tourbillon/shared/redact-error';
+import { redactThenClamp } from '@tourbillon/shared/redact-error';
 import { z } from 'zod';
 import { extractToolRuntimeContext } from './api-client';
 import { getCurrentHeartbeatContext } from '../heartbeat-context';
@@ -211,9 +211,10 @@ function publishToolTransition(
     ...(task.status === 'waiting_on_user'
       ? { detail: extractChatTaskNoteLine(task.notes, CHAT_TASK_ASK_PREFIX) ?? undefined }
       : {}),
-    // Slice the raw result to 300 BEFORE redaction (RB-4). The note is not the result.
+    // RB-4 (rev3): redact on the margined window, THEN cut to 300 — never slice the raw
+    // result first (a straddling secret must not leak its prefix). The note is not the result.
     ...(task.status === 'done' && resultRaw?.trim()
-      ? { detail: redactErrorText(resultRaw.trim().slice(0, 300)) }
+      ? { detail: redactThenClamp(resultRaw.trim(), 300) }
       : {}),
   });
 }

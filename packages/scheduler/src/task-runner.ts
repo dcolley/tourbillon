@@ -45,7 +45,7 @@ import {
   CHAT_TASK_ASK_PREFIX,
   CHAT_TASK_FAILURE_PREFIX,
 } from '@tourbillon/db';
-import { redactErrorText } from '@tourbillon/shared/redact-error';
+import { redactErrorText, redactThenClamp } from '@tourbillon/shared/redact-error';
 import type {
   HeartbeatJobData,
   ResolvedTaskRunnerSettings,
@@ -230,8 +230,10 @@ export async function taskRunSettleProgressEvent(opts: {
   }
   if (stored?.status === 'done') {
     const result = (stored.result ?? opts.resultText)?.trim();
-    // Slice to 300 before redaction (RB-4). Stored text already won over this run's output (RB-6).
-    const announced = result ? redactErrorText(result.slice(0, 300)) : '';
+    // RB-4 (rev3): redact on the margined window, THEN cut to 300 — never slice first
+    // (a straddling key must not leak its prefix). Stored text already won over this
+    // run's output (RB-6).
+    const announced = result ? redactThenClamp(result, 300) : '';
     return {
       ...base,
       stage: 'done',
@@ -250,7 +252,8 @@ export async function taskRunSettleProgressEvent(opts: {
   // No read (or an unexpected row state): the historic settle mapping.
   // A successful settle still carries the wake's final output so the concierge can report it.
   let doneResult = opts.settle === 'done' ? opts.resultText?.trim() : undefined;
-  if (doneResult) doneResult = redactErrorText(doneResult.slice(0, 300));
+  // RB-4 (rev3): redact on the margined window, THEN cut to 300 — never slice first.
+  if (doneResult) doneResult = redactThenClamp(doneResult, 300);
   return {
     ...base,
     stage: opts.settle === 'done' ? 'done' : 'needs_review',

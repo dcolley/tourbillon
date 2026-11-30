@@ -20,6 +20,7 @@ import {
   listMyTasksTool,
 } from './chat-task-tools';
 import { setToolDbForTests, type ToolDb } from './tool-db';
+import { clearKnownSecrets, registerKnownSecrets } from '@tourbillon/shared/redact-error';
 import { setChatTaskProgressPublisher, type ChatTaskProgressPublishEvent } from '../concierge-signal';
 
 const MIGRATIONS_DIR = path.join(__dirname, '../../../db/src/migrations');
@@ -170,5 +171,108 @@ describe('chat-task-tools-tb369', () => {
     )) as { task: { result?: string; status: string } };
     assert.equal(again.task.status, 'pending');
     assert.equal(again.task.result, undefined);
+  });
+
+  // ─── MUST-M / RB-4 (rev3): the tool-done event detail redacts THEN cuts ───────────────
+  const KEY = ['sk', 'test', 'abcdefghij'].join('-'); // 18 chars
+  const KNOWN = 'zzkn0wnv4lue9';
+  const FILL = 'o'; // absent from both fixtures
+
+  function assertNoFragment(out: string, secret: string, label: string) {
+    for (let i = 0; i + 4 <= secret.length; i += 1) {
+      const gram = secret.slice(i, i + 4);
+      assert.equal(out.includes(gram), false, `${label}: 4-gram ${JSON.stringify(gram)} at ${i} survived`);
+    }
+  }
+
+  it('RB-4 rev3: completeMyTask detail — straddling key at 296 leaves no fragment (slice-before-redact dies)', async () => {
+    await seed('task-straddle', CO, AG);
+    await completeMyTaskTool.execute!(
+      { id: 'task-straddle', result: FILL.repeat(295) + '!' + KEY + ' ok done.' },
+      { requestContext: context } as never,
+    );
+    assert.equal(published.length, 1);
+    const detail = published[0]?.detail ?? '';
+    assert.ok(detail.length <= 300);
+    assertNoFragment(detail, KEY, 'tool-done straddling key');
+    // The placeholder straddles the 300 cut at offset 296 — only its harmless prefix
+    // is visible; the security property is assertNoFragment.
+    assert.match(detail, /\[red/);
+    assertNoFragment(JSON.stringify(published), KEY, 'published event');
+  });
+
+  it('RB-4 rev3: completeMyTask detail — registered known secret straddling the cut is scrubbed', async () => {
+    registerKnownSecrets([KNOWN]);
+    try {
+      await seed('task-known', CO, AG);
+      await completeMyTaskTool.execute!(
+        { id: 'task-known', result: FILL.repeat(295) + '!' + KNOWN + ' ok done.' },
+        { requestContext: context } as never,
+      );
+      assert.equal(published.length, 1);
+      const detail = published[0]?.detail ?? '';
+      assertNoFragment(detail, KNOWN, 'tool-done straddling known secret');
+      assert.match(detail, /\[red/);
+    } finally {
+      clearKnownSecrets();
+    }
+  });
+
+  // ─── N12 (chat-task-queries.ts:82): same-company, OTHER-agent tasks stay invisible ────
+  it('N12: a task of ANOTHER agent in the SAME company is task_not_found (getMyTask + listMyTasks, no title leak)', async () => {
+    const AG_SIB = 'tb369-ag-sib';
+    await database.insert(dbSchema.agents).values({
+      id: AG_SIB, companyId: CO, name: AG_SIB, urlKey: 'tb369sib', title: AG_SIB, role: 'cto',
+      assignedSkills: [], assignedToolsets: [], runtimeConfig: {}, adapterType: 'lmstudio', modelId: 'test/model',
+      active: true, createdAt: new Date(), updatedAt: new Date(),
+    } as never);
+    await seed('task-sibling', CO, AG_SIB, 'done');
+    const denied = (await getMyTaskTool.execute!(
+      { id: 'task-sibling' },
+      { requestContext: context } as never,
+    )) as { error?: string; task?: unknown };
+    assert.equal(denied.error, 'task_not_found');
+    assert.equal(denied.task, undefined);
+    assert.equal(JSON.stringify(denied).includes('Title task-sibling'), false);
+    assert.equal(JSON.stringify(denied).includes('confirm the vendor'), false);
+    const listed = (await listMyTasksTool.execute!(
+      { includeClosed: true },
+      { requestContext: context } as never,
+    )) as { tasks: Array<{ id: string }> };
+    assert.equal(listed.tasks.some((t) => t.id === 'task-sibling'), false);
+    assert.equal(JSON.stringify(listed).includes('task-sibling'), false);
+  });
+
+  // ─── N11: the scope guard is pinned on the REAL Mastra tool-invocation path ───────────
+  // Mastra validates tool input against inputSchema BEFORE execute; a non-strict zod
+  // object STRIPS unknown keys, which is what makes forged scope ids inert today. These
+  // cells pin all three links of that chain: the schema shape, the stripping, and the
+  // denial. N11b (schema gains companyId/agentId and execute uses them) fails the shape
+  // pin AND the stripping assertion AND the denial.
+  it('N11: getMyTask inputSchema accepts only {id} (shape deepEqual [id])', () => {
+    const shape = (getMyTaskTool.inputSchema as unknown as { shape: Record<string, unknown> }).shape;
+    assert.deepEqual(Object.keys(shape).sort(), ['id']);
+  });
+
+  it('N11: a real Mastra invocation with forged companyId/agentId strips them and returns task_not_found', async () => {
+    await seed('task-forged', CO, AG, 'done');
+    const forged = { id: 'task-forged', companyId: CO_B, agentId: AG_B };
+    const parsed = (getMyTaskTool.inputSchema as unknown as { parse(v: unknown): Record<string, unknown> }).parse(forged);
+    // What execute() ACTUALLY receives through the Mastra validation layer:
+    console.log('[N11] execute() input keys after Mastra inputSchema validation:', JSON.stringify(Object.keys(parsed).sort()));
+    assert.deepEqual(Object.keys(parsed).sort(), ['id']);
+    const got = (await getMyTaskTool.execute!(
+      parsed as { id: string },
+      { requestContext: { requestId: 'tb369', agentId: AG_B, companyId: CO_B, runId: 'run-forged' } } as never,
+    )) as { error?: string; task?: { id: string } };
+    assert.equal(got.error, 'task_not_found');
+    assert.equal(got.task, undefined);
+    // And agent A reading its own task still works (the denial is scope, not absence).
+    const own = (await getMyTaskTool.execute!(
+      parsed as { id: string },
+      { requestContext: context } as never,
+    )) as { ok?: boolean; task?: { id: string } };
+    assert.equal(own.ok, true);
+    assert.equal(own.task?.id, 'task-forged');
   });
 });

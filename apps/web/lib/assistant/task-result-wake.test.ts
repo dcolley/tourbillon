@@ -191,3 +191,53 @@ test('PTTP-4: the origin-session wake path queues the redacted result with a non
   assert.match(call?.contents ?? '', /Result:/);
   assert.equal((call?.contents ?? '').includes(SECRET), false);
 });
+
+// ─── MUST-M / RB-4 (rev3): the db-side stored-result writer redacts THEN cuts ────────────
+// prepareStoredChatTaskResult must see a MARGINED window (cap + 1024) before the cut.
+// These straddle cells are the mutant-proofing for "slice moves back before the redact":
+// reverting the order re-leaks the 4-gram at the 8000 cut.
+const KEY = ['sk', 'test', 'abcdefghij'].join('-'); // 18 chars
+const KNOWN = 'zzkn0wnv4lue9';
+const FILL = 'o'; // absent from both fixtures
+
+function assertNoFragment(out: string, secret: string, label: string) {
+  for (let i = 0; i + 4 <= secret.length; i += 1) {
+    const gram = secret.slice(i, i + 4);
+    assert.equal(out.includes(gram), false, `${label}: 4-gram ${JSON.stringify(gram)} at ${i} survived`);
+  }
+}
+
+test('RB-4 rev3 (db): a key straddling the 8000 cut leaves no 4-char fragment in the stored result', async () => {
+  const { prepareStoredChatTaskResult, CHAT_TASK_RESULT_CAP, CHAT_TASK_RESULT_TRUNCATED } = await import('@tourbillon/db');
+  const stored = prepareStoredChatTaskResult(FILL.repeat(7995) + '!' + KEY + ' ok done.'); // key at 7996
+  assert.ok(stored.length <= CHAT_TASK_RESULT_CAP);
+  assert.ok(stored.endsWith(CHAT_TASK_RESULT_TRUNCATED));
+  assertNoFragment(stored, KEY, 'straddling key@7996');
+  // The placeholder straddles the 8000 cut at 7996 — only its harmless prefix is
+  // visible above the truncation marker; the security property is assertNoFragment.
+  assert.match(stored, /\[red/);
+});
+
+test('RB-4 rev3 (db): a registered known secret straddling the 8000 cut is scrubbed on the margined window', async () => {
+  const { prepareStoredChatTaskResult, CHAT_TASK_RESULT_CAP } = await import('@tourbillon/db');
+  const { registerKnownSecrets, clearKnownSecrets } = await import('@tourbillon/shared/redact-error');
+  registerKnownSecrets([KNOWN]);
+  try {
+    const stored = prepareStoredChatTaskResult(FILL.repeat(7995) + '!' + KNOWN + ' ok done.');
+    assert.ok(stored.length <= CHAT_TASK_RESULT_CAP);
+    assertNoFragment(stored, KNOWN, 'straddling known@7996');
+    assert.match(stored, /\[red/);
+    // Same offsets on the 300-char chatTaskFinishUpdate summary path:
+    const finish = chatTaskFinishUpdate({ existingNotes: null, status: 'done', result: FILL.repeat(295) + '!' + KEY + ' ok.' });
+    assertNoFragment(finish.result ?? '', KEY, 'finish summary straddle');
+  } finally {
+    clearKnownSecrets();
+  }
+});
+
+test('RB-4 rev3 (db) mutant-proof: a key fully inside the cap is redacted (fails if redact is dropped)', async () => {
+  const { prepareStoredChatTaskResult } = await import('@tourbillon/db');
+  const stored = prepareStoredChatTaskResult(`head ok ${'o'.repeat(20)}!${KEY} ok done.`); // '!' satisfies the lookbehind
+  assertNoFragment(stored, KEY, 'in-cap key');
+  assert.match(stored, /\[redacted\]/);
+});

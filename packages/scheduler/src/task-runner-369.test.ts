@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { chatTaskFinishUpdate } from '@tourbillon/db';
+import { clearKnownSecrets, registerKnownSecrets } from '@tourbillon/shared/redact-error';
 import { taskRunSettleProgressEvent } from './task-runner';
 
 const base = {
@@ -69,5 +70,83 @@ describe('task-runner-369', () => {
       readTaskState: async () => ({ status: 'done', notes: null, result: null }),
     });
     assert.equal(event.detail, undefined);
+  });
+
+  // ─── MUST-M / RB-4 (rev3): redact THEN cut (both done branches) ───────────────────────
+  // These straddle cells die if the site's `slice` moves back before the `redact`
+  // (that is the mutant-proofing for that revert): the 4-gram at the cut reappears in
+  // event.detail. KNOWN rides the margined window via registerKnownSecrets.
+  const KEY = ['sk', 'test', 'abcdefghij'].join('-'); // 18 chars
+  const KNOWN = 'zzkn0wnv4lue9';
+  const FILL = 'o'; // absent from both fixtures
+
+  function assertNoFragment(out: string, secret: string, label: string) {
+    for (let i = 0; i + 4 <= secret.length; i += 1) {
+      const gram = secret.slice(i, i + 4);
+      assert.equal(out.includes(gram), false, `${label}: 4-gram ${JSON.stringify(gram)} at ${i} survived`);
+    }
+  }
+
+  it('RB-4 rev3 (stored-done branch): key straddling the 300 cut leaves no fragment in detail', async () => {
+    const event = await taskRunSettleProgressEvent({
+      ...base,
+      settle: 'done',
+      readTaskState: async () => ({ status: 'done', notes: null, result: FILL.repeat(295) + '!' + KEY + ' ok done.' }),
+    });
+    assert.equal(event.stage, 'done');
+    assert.ok(event.detail);
+    assert.ok(event.detail.length <= 300);
+    assertNoFragment(event.detail, KEY, 'stored-done straddling key');
+    // The placeholder itself straddles the 300 cut at offset 296 — its prefix is
+    // visible, which is harmless; the security property is assertNoFragment.
+    assert.match(event.detail, /\[red/);
+  });
+
+  it('RB-4 rev3 (stored-done branch): registered known secret straddling the cut is scrubbed', async () => {
+    registerKnownSecrets([KNOWN]);
+    try {
+      const event = await taskRunSettleProgressEvent({
+        ...base,
+        settle: 'done',
+        readTaskState: async () => ({ status: 'done', notes: null, result: FILL.repeat(295) + '!' + KNOWN + ' ok done.' }),
+      });
+      assert.ok(event.detail);
+      assertNoFragment(event.detail, KNOWN, 'stored-done straddling known secret');
+      assert.match(event.detail, /\[red/);
+    } finally {
+      clearKnownSecrets();
+    }
+  });
+
+  it('RB-4 rev3 (settle branch): key straddling the 300 cut leaves no fragment in detail', async () => {
+    const event = await taskRunSettleProgressEvent({
+      ...base,
+      settle: 'done',
+      resultText: FILL.repeat(295) + '!' + KEY + ' ok done.',
+      readTaskState: async () => null,
+    });
+    assert.equal(event.stage, 'done');
+    assert.ok(event.detail);
+    assert.ok(event.detail.length <= 300);
+    assertNoFragment(event.detail, KEY, 'settle straddling key');
+    assert.match(event.detail, /\[red/);
+  });
+
+  it('RB-4 rev3 (settle branch): key at 7996 never reaches a 300-char detail', async () => {
+    registerKnownSecrets([KNOWN]);
+    try {
+      for (const [secret, label] of [[KEY, 'key@7996'], [KNOWN, 'known@7996']] as const) {
+        const event = await taskRunSettleProgressEvent({
+          ...base,
+          settle: 'done',
+          resultText: FILL.repeat(7995) + '!' + secret + ' ok done.',
+          readTaskState: async () => null,
+        });
+        assert.ok(event.detail);
+        assertNoFragment(event.detail, secret, label);
+      }
+    } finally {
+      clearKnownSecrets();
+    }
   });
 });

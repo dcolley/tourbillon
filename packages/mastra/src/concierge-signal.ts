@@ -20,7 +20,7 @@ import type { TaskProgressStage, TaskProgressStatus } from '@tourbillon/shared/t
 // TB-HOTFIX-REDACT (MUST-1/MUST-2): the ONE redactor + directive stripper, applied at
 // FORMAT time so no secret and no model-directed instruction ever reaches contents,
 // attributes, or the persisted technical text for ANY stage.
-import { redactErrorText } from '@tourbillon/shared/redact-error';
+import { redactErrorText, redactThenClamp } from '@tourbillon/shared/redact-error';
 
 /** Tag name the free-chat concierge sees on Run Task progress signals. */
 export const TASK_PROGRESS_TAG_NAME = 'task-progress';
@@ -336,10 +336,11 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
   // (failed, waiting_on_user AND done — a secret can ride the title too).
   const title = redactErrorText(event.title.trim()) || 'untitled task';
   const rawDetail = event.detail ?? '';
-  // Done announcements: slice to the 300-char event cap BEFORE redaction (RB-4) so a
-  // secret past the cut never enters the notice. Failed technical text is the other
-  // channel — redact the whole string, then the 2000-char cap (TB-HOTFIX M11/M14).
-  const detail = rawDetail ? redactErrorText(rawDetail.slice(0, 300)) : undefined;
+  // RB-4 (rev3): bound with a margin, REDACT, THEN cut to the 300-char event cap, so a
+  // secret straddling the cut never survives as a clamped prefix (and a registered known
+  // secret is matched on the margined window). Failed technical text is the other channel —
+  // redact the whole string, then the 2000-char cap (TB-HOTFIX M11/M14).
+  const detail = rawDetail ? redactThenClamp(rawDetail, 300) : undefined;
   let contents: string;
   let technical: string | undefined;
   switch (event.stage) {
