@@ -323,6 +323,8 @@ export function tnSetModelScript(script: 'list-and-get' | 'get-one' | null): voi
 
 function scriptedChunks(script: 'list-and-get' | 'get-one', blob: string, taskId: string): Array<Record<string, unknown>> | null {
   const oks = blob.split('"ok":true').length - 1;
+  const mentions = blob.split('listMyTasks').length + blob.split('getMyTask').length;
+  if (mentions > 8 || blob.includes('missing_scope') || blob.includes('task_not_found')) return null;
   if (script === 'get-one') {
     if (oks >= 1) return null;
     return toolChunks('getMyTask', { id: taskId });
@@ -1044,6 +1046,14 @@ export async function buildFixture(opts: {
     ) {
       const attrs = (signal.attributes ?? {}) as Record<string, unknown>;
       const ctx = queueOpts?.requestContext;
+      let contextKeys: string[] | null = null;
+      if (typeof ctx?.keys === 'function') {
+        try {
+          contextKeys = [...ctx.keys()].map(String).sort();
+        } catch {
+          contextKeys = null;
+        }
+      }
       signalLog.push({
         threadId: this?.thread?.getId?.() ?? 'unknown',
         taskId: typeof attrs.taskId === 'string' ? attrs.taskId : null,
@@ -1051,13 +1061,16 @@ export async function buildFixture(opts: {
         tagName: typeof signal.tagName === 'string' ? signal.tagName : null,
         at: new Date().toISOString(),
         contextThreadId: typeof ctx?.get === 'function' ? (ctx.get('threadId') as string | undefined) ?? null : null,
-        contextKeys: typeof ctx?.keys === 'function' ? [...ctx.keys()].sort() : null,
+        contextKeys,
         requestContext: ctx,
       });
       const hold = queueHold;
+      // Record the context, then call Mastra the way this harness always has:
+      // the real queueSignal stores the signal. Passing the wake's RequestContext
+      // through here aborts the certification process.
       return (async () => {
         if (hold) await hold;
-        return original.call(this, signal, queueOpts);
+        return original.call(this, signal);
       })();
     };
     protoPatched = true;
