@@ -105,4 +105,13 @@ describe('heartbeatStatusClasses (#385): table is testable without React', () =>
       }
     }
   });
+
+  it('only running pulses in the RENDERED badge too (catches animate-pulse on the badge class list)', () => {
+    // The classes table alone misses a mutation that adds animate-pulse to the
+    // Badge className in HeartbeatRunStatusBadge — assert the markup as well.
+    for (const status of [...HEARTBEAT_STATUSES, 'timed_out', 'brand_new_status']) {
+      if (status === 'running') continue;
+      assert.doesNotMatch(render(status), /animate-pulse/, status);
+    }
+  });
 });
