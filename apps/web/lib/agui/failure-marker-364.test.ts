@@ -91,6 +91,34 @@ describe('TB-364 classifyRunFailure (A19/A20)', () => {
     assert.ok(!f.technical.includes('sk-live-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456'), 'secret must not survive');
     assert.ok(f.technical.includes('redacted'), 'redaction placeholder present');
   });
+
+  it('tb364Attrs / persistRunOutcomeMarker re-redact technical on the WRITE path (A25b/A26, audit F2/M69)', async () => {
+    // Audit F2: tb364Attrs is the LAST line before storage. Every other existing cell feeds
+    // it a classifyRunFailure output (already redacted upstream), so a mutant writing
+    // `fields.technical` raw stays green on them. Here a caller that skipped the classifier
+    // hands RAW technical straight to the write path — the secret must still never reach the
+    // stored attribute bag, in either placement.
+    const sk = 'sk' + '-test-' + 'FAKEFAKEFAKE9999';
+    const bag = tb364Attrs({
+      clientMessageId: 'cmid-364-m69',
+      state: 'failed',
+      technical: `upstream 500 while using key=${sk}`,
+    });
+    assert.ok(!String(bag.tb364Technical).includes(sk), 'tb364Attrs must redact before storage');
+    assert.ok(String(bag.tb364Technical).includes('upstream 500'), 'non-secret detail survives (M11)');
+    assert.ok(!String(readTb364Attrs(bag)!.technical).includes(sk), 'read-back carries no secret');
+    const s = fakeSession([userRow('m1', 'do the thing')]);
+    await persistRunOutcomeMarker(s, {
+      ...RUN,
+      clientMessageId: 'cmid-364-m69b',
+      text: 'do the thing',
+      ok: false,
+      failure: { category: 'server_error', retryable: true, friendlyTitle: 'x', technical: `upstream 500 key=${sk}`, partial: false, toolRan: false },
+      newId: NEW_ID,
+    });
+    const marker = readTb364Attrs((s.rows[0]!.content!.metadata as { signal: { attributes: unknown } }).signal.attributes)!;
+    assert.ok(!String(marker.technical).includes(sk), 'the persisted row carries no secret (M69)');
+  });
 });
 
 describe('TB-364 marker persistence (A2/A23/A28/A35/A32e)', () => {
