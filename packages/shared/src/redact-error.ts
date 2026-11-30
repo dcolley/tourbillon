@@ -42,17 +42,26 @@ const SECRET_RULES: ReadonlyArray<RegExp> = [
   // F5: Bearer values.
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g,
   // F8: URL userinfo password (scheme://user:PASSWORD@host — the hostname may stay).
-  /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]*:)[^\s@]+@/g,
+  // TB-370-FIX1: the scheme / userinfo-prefix quantifiers are BOUNDED ({0,64}/{0,255},
+  // above any real scheme or user length) so a 500k-char run of scheme-charset chars
+  // cannot drive quadratic backtracking (1 MB hostile-input linear-time pin in
+  // apps/web/lib/agui/failure-marker-364.test.ts).
+  /([A-Za-z][A-Za-z0-9+.-]{0,64}:\/\/[^\s/@:]{0,255}:)[^\s@]+@/g,
   // F8 (truncation-safe): a clamped/truncated credential right after the user: colon
   // (no closing '@' in view) must not survive either.
-  /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]*:)[^\s,;"'`@)\]}]+/g,
+  /([A-Za-z][A-Za-z0-9+.-]{0,64}:\/\/[^\s/@:]{0,255}:)[^\s,;"'`@)\]}]+/g,
   // F9: ENV key=value lines whose key names a credential (underscores allowed).
-  /\b([A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)=(\S+)/g,
+  // TB-370-FIX1 (A26 seed): case-INsensitive — provider/engine echoes commonly print
+  // lowercase `api_key=…`, `token=…`; the credential name (any case) is kept, the value goes.
+  /\b([A-Za-z][A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(\S+)/gi,
   // SHOULD-4: Slack tokens.
   /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g,
   // SHOULD-1: private / loopback addresses and .local hostnames in technical text.
   /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g,
-  /\b(?:[A-Za-z0-9-]+\.)+local\b/g,
+  // TB-370-FIX1: bounded label repetition (a hostname is ≤253 chars) — same linear-time
+  // guard as F8: an unbounded `(?:[A-Za-z0-9-]+\.)+` backtracks quadratically on a long
+  // dot-separated run without a trailing "local".
+  /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}local\b/g,
 ];
 
 /**
@@ -92,8 +101,8 @@ export function redactErrorText(text: string): string {
         // variant of the rule ends at whitespace without it).
         return match.endsWith('@') ? `${groups[0]}***@` : `${groups[0]}***`;
       }
-      // F9 keeps the ENV key name.
-      if (typeof groups[0] === 'string' && /^[A-Z][A-Z0-9_]*$/.test(groups[0])) {
+      // F9 keeps the ENV key name (any case — TB-370-FIX1).
+      if (typeof groups[0] === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(groups[0])) {
         return `${groups[0]}=${REDACTED}`;
       }
       return REDACTED;

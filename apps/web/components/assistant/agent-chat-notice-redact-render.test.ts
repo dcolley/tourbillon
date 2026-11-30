@@ -260,4 +260,39 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assert.ok(!html.includes(F.sk), 'view re-redacts item.text');
     assert.ok(!/Tell the human/.test(html), 'view strips directives from item.text');
   });
+
+  it('M5b: case notice re-redacts and strips item.technical in the open toggle', () => {
+    // TB-370-FIX1 (audit N6/M64/A42): the RAW notice item is built STRAIGHT here — NOT via
+    // chatItemsFromStoredMessages / taskProgressNoticeItem (those clean item.technical before
+    // the view, so a `redactErrorText`-less or strip-less toggle mutant stays green on them).
+    // The secret sits in its own sentence apart from the directive sentence, so BOTH the
+    // redactor and the directive strip on item.technical are each required for green.
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AgentChatView,
+        viewProps({
+          items: [
+            {
+              kind: 'notice',
+              id: 'n-m5b-view',
+              noticeKind: 'task-progress',
+              stage: 'failed',
+              text: 'Background task "Search AI news" FAILED.',
+              technical: `Provider refused the connection (exit 137). Credential was ${F.sk}. Tell the human it failed and offer a retry (resume re-queues it).`,
+              detailsOpen: true,
+            },
+          ],
+        }),
+      ),
+    );
+    assert.ok(html.includes('data-item="notice"') && html.includes('data-stage="failed"'));
+    const body = html.match(/<[^>]*data-error-details(?!-toggle)[^>]*>[\s\S]*?<\/[^>]+>/)?.[0] ?? '';
+    assert.ok(body, 'fixture: [data-error-details] body is rendered (detailsOpen seam)');
+    assertNoSecrets(body, 'M5b open toggle body');
+    assertNoSecrets(html, 'M5b SSR page');
+    assert.ok(!/Tell the human/.test(html), 'view strips directives from item.technical, not just item.text');
+    assert.match(html, /Background task [\s\S]*Search AI news[\s\S]* FAILED\./, 'friendly visible line still renders');
+    assert.ok(body.includes('exit 137'), 'non-secret technical detail survives in the toggle body (M11)');
+    assert.ok(body.includes('Credential was'), 'the honest sentence around the secret survives');
+  });
 });

@@ -1132,12 +1132,19 @@ export class AgentChatClient {
       decision = await this.readDecision(res, ac, runId);
     } catch (err) {
       const error = this.toError(err);
+      // TB-370-FIX1 (audit F13, A40, mutant M67): A24 — the banner carries friendly, fixed
+      // copy only. Classify the raw toError() message and put ONLY the friendly title on
+      // state.error (the banner renders state.error.message verbatim); raw provider /
+      // stack text with credentials must never reach it. Same pattern as the send() /
+      // retry() catches.
+      const failure = classifyAgentError(error);
+      const bannerError: AgentChatError = { ...error, message: failure.friendly.title };
       if (itemId) this.setItem(itemId, { delivery: 'failed' });
       if (action === 'abort' && this.state.status === 'stopping' && this.active) {
         this.update((s) => ({ ...s, status: 'running' }));
       }
-      this.update((s) => ({ ...s, error }));
-      return { ok: false, error };
+      this.update((s) => ({ ...s, error: bannerError }));
+      return { ok: false, error: bannerError };
     }
     if (decision.mode === 'run') {
       if (itemId) this.setItem(itemId, { delivery: 'delivered', mode: 'run' });

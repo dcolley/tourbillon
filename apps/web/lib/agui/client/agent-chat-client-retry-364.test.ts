@@ -159,6 +159,36 @@ describe('TB-364 seed: reconcile a stored copy with a failed local item (pure, c
   });
 });
 
+describe('TB-370-FIX1: control() banner is friendly-only (A24/A40, audit F13/M67)', () => {
+  it('M67/A24: a control() (queued follow-up) rejection puts only the friendly title on the banner, never the raw secret', async () => {
+    // The head-of-line queued follow-up goes through control('followUp'). A rejection there
+    // used to write raw toError().message (provider echo, key included) straight onto
+    // state.error — the banner renders state.error.message verbatim (agent-chat.tsx
+    // {state.error.message}). Mutant check: revert the control() catch to `error` and this
+    // cell goes red on the secret AND on the fixed-copy equality.
+    const sk = 'sk' + '-live-' + 'FAKEFAKEFAKE5678';
+    const rawEcho = `litellm.InternalServerError: upstream 500 — api_key=${sk} rejected by spark1/inkling-2-mini`;
+    const { server, client } = make((req) =>
+      req.action === 'run' ? 'stream' : jsonError(500, rawEcho),
+    );
+    void client.send('first');
+    await until(() => server.streams.length === 1, 2000, 'run stream open');
+    server.streams[0]!.send(started(server.requests[0]!));
+    await until(() => client.getState().status === 'running', 2000, 'running');
+    const res = await client.send('second, while the first is running');
+    if (res.ok) throw new Error('fixture: the queued follow-up control request must fail');
+    const state = client.getState();
+    assert.ok(state.error, 'banner is set');
+    assert.ok(!state.error.message.includes(sk), `banner must not carry the secret; got: ${state.error.message}`);
+    assert.ok(!state.error.message.includes('litellm'), 'banner must not echo the raw provider text');
+    assert.equal(state.error.message, 'The model service hit an error', 'banner is the fixed friendly server_error copy (A24)');
+    assert.equal(res.error.message, state.error.message, 'the returned result error carries the same friendly copy');
+    const second = users(state).find((i) => i.text.startsWith('second'))!;
+    assert.ok(second, 'the queued message is still in the transcript');
+    assert.equal(second.delivery, 'failed', 'the item is still marked failed (retry offered)');
+  });
+});
+
 describe('TB-364 seed: head-of-line wait and Discard (PM Q1, Q2)', () => {
   it('A12/A13: a later send while m1 is failed does not start a model turn (head-of-line)', async () => {
     let runs = 0;

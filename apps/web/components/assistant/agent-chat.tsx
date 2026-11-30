@@ -113,7 +113,12 @@ export function FailureBlock(props: {
   const [open, setOpen] = React.useState(props.detailsOpen === true);
   const [menu, setMenu] = React.useState(false);
   const detailsId = `tb364-details-${itemId}`;
-  const technical = failure.technical ?? '';
+  // TB-370-FIX1 (audit F11, A39, mutant M63): defensive view pass — the technical text is
+  // rendered through stripNoticeDirectives(redactErrorText(…)) from '@/lib/agui/redact-error'
+  // BEFORE any clamp/slice, exactly like `case 'notice'` below. A missed constructor upstream
+  // (e.g. a history/live path that copies raw marker text onto `failure`) must never be able
+  // to print a secret or a model directive here.
+  const technical = stripNoticeDirectives(redactErrorText(failure.technical ?? ''));
   const shown = technical.length > TECHNICAL_RENDER_MAX ? `${technical.slice(0, TECHNICAL_RENDER_MAX)}… [truncated]` : technical;
   const autoCopy =
     failure.longWaitMs !== undefined
@@ -326,8 +331,13 @@ function ItemView({
       // failed stage's redacted technical text shows ONLY behind the #364 toggle
       // ([data-error-details-toggle] / [data-error-details], never a native <details>).
       const noticeText = stripNoticeDirectives(redactErrorText(item.text));
+      // TB-370-FIX1 (audit N6, A42, mutant M64): the failed-stage toggle body gets the SAME
+      // strip-after-redact pass as the visible line — a raw notice item handed straight to the
+      // view (not built by taskProgressNoticeItem) must not print directives in the open toggle.
       const failedTechnical =
-        item.stage === 'failed' && item.technical ? redactErrorText(item.technical) : undefined;
+        item.stage === 'failed' && item.technical
+          ? stripNoticeDirectives(redactErrorText(item.technical))
+          : undefined;
       return (
         <div
           className="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-sm text-muted-foreground"

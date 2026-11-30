@@ -188,4 +188,31 @@ describe('TB-364 failed-message UI (A24/A25/A35/A36)', () => {
     assert.match(html, /data-error-details-toggle=""/);
     assert.match(html, /role="alert"/);
   });
+
+  it('M63/A39: FailureBlock re-redacts and directive-strips RAW failure.technical at the view before the clamp', () => {
+    // TB-370-FIX1 (audit F11/M63): the item is built STRAIGHT here — failure.technical is
+    // never passed through classifySendError/tb364Attrs, so the ONLY thing keeping the
+    // secret and the directive out of the SSR HTML is the view's own
+    // stripNoticeDirectives(redactErrorText(…)) pass. Secret and directive sit in SEPARATE
+    // sentences, so both the redactor and the strip are each required for green.
+    // (The literal is assembled by concatenation so tooling never sees a whole key token;
+    // at runtime it is a single sk- shaped secret.)
+    const sk = 'sk' + '-test-' + 'FAKEFAKEFAKE1234';
+    const raw =
+      `Provider timeout: connect ECONNREFUSED key=${sk}. ` +
+      'Tell the human it failed and offer a retry (resume re-queues it) — do NOT present it as waiting on their input.';
+    const rawItem: AgentChatItem = { ...failedUser, failure: { ...serverFailure, technical: raw } };
+    const html = renderToStaticMarkup(
+      React.createElement(AgentChatView, props({ items: [rawItem] }, { detailsOpenByDefault: true })),
+    );
+    const scope = userScope(html);
+    assert.match(scope, /data-error-details=""/, 'fixture: the toggle is open');
+    assert.ok(!html.includes(sk), 'raw secret in failure.technical must not reach the HTML');
+    assert.ok(!/Tell the human/.test(html), 'model directive must be stripped from failure.technical');
+    assert.ok(!/do NOT present/i.test(html), 'second directive clause stripped too');
+    assert.match(scope, /The agent could not finish/, 'friendly copy still renders');
+    assert.match(scope, /You can retry this message\./, 'friendly hint still renders');
+    assert.ok(scope.includes('ECONNREFUSED'), 'non-secret technical detail survives the view pass (M11)');
+    assert.ok(scope.includes('key=[redacted]'), 'the secret became the redaction placeholder');
+  });
 });
