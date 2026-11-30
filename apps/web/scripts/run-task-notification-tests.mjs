@@ -145,8 +145,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     maxBuffer: 64 * 1024 * 1024,
   });
   const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-  process.stdout.write(result.stdout ?? '');
-  process.stderr.write(result.stderr ?? '');
+  // The Actions job log keeps about 128KB. Chat-agent ready lines and TN-TRACE
+  // fill that before the TAP summary, so a later failure is invisible. Drop only
+  // those traces; keep every TAP line and every assertion stack.
+  const visible = combined
+    .split('\n')
+    .filter((line) => !/# \[trace:/.test(line) && !/# \[TN-TRACE\]/.test(line) && !/\[trace:chat-agent\]/.test(line))
+    .join('\n');
+  process.stdout.write(visible.endsWith('\n') ? visible : `${visible}\n`);
   if (result.status !== 0) {
     console.error(
       `TN-RUNNER: status=${result.status ?? 'null'} signal=${result.signal ?? 'null'} error=${result.error ? result.error.message : 'none'}`,
