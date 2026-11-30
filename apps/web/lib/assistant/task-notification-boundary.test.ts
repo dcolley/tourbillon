@@ -650,6 +650,7 @@ test('TN-STOP-BORROWED-CLIENTS', { timeout: 20_000 }, async (t) => {
   if (await skipIfIncompatible(t, 'TN-STOP-BORROWED-CLIENTS')) return;
   await bridgeReset();
   const client = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 2 });
+  client.on('error', (err: unknown) => tnTrace('probe-subscriber:error', { err: String(err) }));
   let quitCalled = false;
   const borrowed = {
     claim: async (key: string, ttl: number) => {
@@ -797,6 +798,7 @@ test('TN-START-CONCURRENT', { timeout: 30_000 }, async (t) => {
   await bridgeReset();
   await stopRedisObserver();
   const admin = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+  admin.on('error', (err: unknown) => tnTrace('probe-admin:error', { err: String(err) }));
   const clientCount = async () =>
     String(await admin.call('CLIENT', 'LIST'))
       .split('\n')
@@ -909,6 +911,7 @@ test('TN-START-FAIL-RETRY', { timeout: 30_000 }, async (t) => {
   await bridgeReset();
   await stopRedisObserver();
   const admin = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+  admin.on('error', (err: unknown) => tnTrace('probe-admin:error', { err: String(err) }));
   const clientCount = async () =>
     String(await admin.call('CLIENT', 'LIST'))
       .split('\n')
@@ -1839,6 +1842,7 @@ test('TN-TEARDOWN'
     return;
   }
   const admin = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+  admin.on('error', (err: unknown) => tnTrace('probe-numpat:error', { err: String(err) }));
   const numpat = async () => Number(await admin.call('PUBSUB', 'NUMPAT'));
   const clientCount = async () =>
     String(await admin.call('CLIENT', 'LIST'))
