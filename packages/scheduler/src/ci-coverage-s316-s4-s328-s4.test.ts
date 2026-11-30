@@ -155,6 +155,7 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
       [...webRunner.HARNESS_TEST_FILES].sort(),
       [...[
         'lib/auth/run-id-header-114.test.ts',
+        'lib/auth/agent-token-archived.test.ts', // #116 / #120 status gate (mutation: drop the check → 200)
         'lib/chat-send-key.test.ts',
         'lib/harness/callback-chat.test.ts',
         'lib/harness/callback-gate.test.ts',
