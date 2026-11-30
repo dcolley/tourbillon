@@ -29,39 +29,85 @@ const REDACTED = '[redacted]';
 /**
  * Secret shapes (contract §4 F1–F9 + SHOULD-4 Slack tokens). Each rule is anchored so
  * ordinary words are never eaten (e.g. `(?<![A-Za-z0-9])sk-` never matches inside "task-…").
+ *
+ * TB-370-FIX1: every rule carries a cheap literal PROBE (substring pre-filter). A rule runs
+ * only when its probe is present in the text — the shapes all require their anchor literal
+ * (`sk-`, `ghp_`, `AKIA`, `eyJ`, `Bearer`, `://`, `=`, `xox`, `.`, `local`), so a missed
+ * probe can never hide a match. This keeps the 1 MB hostile-input cell (well under 200 ms,
+ * apps/web/lib/agui/failure-marker-364.test.ts) inside budget even while the CI harness
+ * runs its files concurrently — 11 full regex scans over 1 MB blew the 200 ms budget under
+ * load (measured 204.5 ms); probe-skipped rules cost ~0.1 ms per scan each.
  */
-const SECRET_RULES: ReadonlyArray<RegExp> = [
-  // F1/F2: OpenAI-style keys incl. sk-ant-api03-… and sk-proj-…
-  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/g,
+type SecretRule = { probe: readonly string[]; re: RegExp; f8?: undefined } | { f8: true; probe?: undefined; re?: undefined };
+
+/**
+ * F8 URL userinfo rules (scheme://user:PASSWORD@host — the hostname may stay).
+ * TB-370-FIX1 (two layers):
+ *  1. the scheme / userinfo-prefix quantifiers are BOUNDED ({0,64}/{0,255}, above any real
+ *     scheme or user length) so no unbounded run drives quadratic backtracking;
+ *  2. they are RUN ONLY INSIDE '://'-WINDOWED SLICES (redactUrlCredentials below): applied
+ *     to the whole string, even the bounded prefix costs ~65 probes per character, and the
+ *     1 MB hostile-input cell (apps/web/lib/agui/failure-marker-364.test.ts, "well under
+ *     200 ms") measured ~81 ms for this pair alone on a 500k-char scheme-charset run —
+ *     the harness-wide budget blew (204.5 ms) while CI runs its files concurrently.
+ */
+const F8_WITH_AT = /([A-Za-z][A-Za-z0-9+.-]{0,64}:\/\/[^\s/@:]{0,255}:)[^\s@]+@/g;
+const F8_NO_AT = /([A-Za-z][A-Za-z0-9+.-]{0,64}:\/\/[^\s/@:]{0,255}:)[^\s,;"'`@)\]}]+/g;
+const f8Keep = (match: string, prefix: string) => (match.endsWith('@') ? `${prefix}***@` : `${prefix}***`);
+
+/** Replace F8 matches inside windows around each '://'; every other byte passes through verbatim. */
+function redactUrlCredentials(text: string): string {
+  if (!text.includes('://')) return text;
+  const WS = /\s/g;
+  let out = '';
+  let pos = 0;
+  for (;;) {
+    const at = text.indexOf('://', pos);
+    if (at < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    // Whitespace-bounded token containing this '://' (both F8 rules are \s-free inside).
+    WS.lastIndex = at + 3;
+    const ws = WS.exec(text);
+    const end = ws ? ws.index : text.length;
+    // Scheme charset run before '://' — bounded by the rule's {0,64} anyway.
+    let start = at;
+    const lo = Math.max(0, at - 64);
+    while (start > lo && /[A-Za-z0-9+.\-]/.test(text[start - 1])) start--;
+    const seg = text.slice(start, end);
+    out += text.slice(pos, start) + seg.replace(F8_WITH_AT, f8Keep).replace(F8_NO_AT, f8Keep);
+    pos = end;
+  }
+  return out;
+}
+
+const SECRET_RULES: ReadonlyArray<SecretRule> = [
+  // F1/F2: OpenAI-style keys incl. sk-… and sk-proj-…
+  { probe: ['sk-'], re: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/g },
   // F3/F4: GitHub tokens.
-  /(?<![A-Za-z0-9])(?:ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})/g,
+  { probe: ['ghp_', 'github_pat_'], re: /(?<![A-Za-z0-9])(?:ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})/g },
   // F6: AWS access key ids.
-  /(?<![A-Za-z0-9])AKIA[A-Z0-9]{12,}/g,
+  { probe: ['AKIA'], re: /(?<![A-Za-z0-9])AKIA[A-Z0-9]{12,}/g },
   // F7: JWTs (three base64url segments; the header always starts with eyJ).
-  /eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+/g,
+  { probe: ['eyJ'], re: /eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+/g },
   // F5: Bearer values.
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g,
-  // F8: URL userinfo password (scheme://user:PASSWORD@host — the hostname may stay).
-  // TB-370-FIX1: the scheme / userinfo-prefix quantifiers are BOUNDED ({0,64}/{0,255},
-  // above any real scheme or user length) so a 500k-char run of scheme-charset chars
-  // cannot drive quadratic backtracking (1 MB hostile-input linear-time pin in
-  // apps/web/lib/agui/failure-marker-364.test.ts).
-  /([A-Za-z][A-Za-z0-9+.-]{0,64}:\/\/[^\s/@:]{0,255}:)[^\s@]+@/g,
-  // F8 (truncation-safe): a clamped/truncated credential right after the user: colon
-  // (no closing '@' in view) must not survive either.
-  /([A-Za-z][A-Za-z0-9+.-]{0,64}:\/\/[^\s/@:]{0,255}:)[^\s,;"'`@)\]}]+/g,
+  { probe: ['Bearer'], re: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g },
+  // F8 (URL userinfo + truncation-safe): run via redactUrlCredentials at this point of the
+  // pipeline ('://'-windowed), preserving the historical rule ORDER (after F5, before F9).
+  { f8: true },
   // F9: ENV key=value lines whose key names a credential (underscores allowed).
   // TB-370-FIX1 (A26 seed): case-INsensitive — provider/engine echoes commonly print
   // lowercase `api_key=…`, `token=…`; the credential name (any case) is kept, the value goes.
-  /\b([A-Za-z][A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(\S+)/gi,
+  { probe: ['='], re: /\b([A-Za-z][A-Za-z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z0-9_]*)=(\S+)/gi },
   // SHOULD-4: Slack tokens.
-  /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  { probe: ['xox'], re: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g },
   // SHOULD-1: private / loopback addresses and .local hostnames in technical text.
-  /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g,
+  { probe: ['.'], re: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g },
   // TB-370-FIX1: bounded label repetition (a hostname is ≤253 chars) — same linear-time
   // guard as F8: an unbounded `(?:[A-Za-z0-9-]+\.)+` backtracks quadratically on a long
   // dot-separated run without a trailing "local".
-  /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}local\b/g,
+  { probe: ['local'], re: /\b(?:[A-Za-z0-9-]{1,63}\.){1,128}local\b/g },
 ];
 
 /**
@@ -93,8 +139,17 @@ export function redactErrorText(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return '';
   let out = text;
   for (const rule of SECRET_RULES) {
-    // Reset shared /g lastIndex safety: replace() ignores lastIndex, rules are safe.
-    out = out.replace(rule, (match, ...groups) => {
+    // F8 pair: windowed scan (TB-370-FIX1) — never walks non-URL runs.
+    if (rule.f8) {
+      out = redactUrlCredentials(out);
+      continue;
+    }
+    const { probe, re } = rule;
+    // Cheap probe pre-filter (TB-370-FIX1): the shape requires its anchor literal, so a
+    // rule whose probe is absent can never match. Reset shared /g lastIndex safety:
+    // replace() ignores lastIndex, rules are safe.
+    if (!probe.some((p) => out.includes(p))) continue;
+    out = out.replace(re, (match, ...groups) => {
       // F8 keeps its scheme://user: prefix; every other rule replaces whole.
       if (typeof groups[0] === 'string' && groups[0].endsWith(':') && /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(groups[0])) {
         // Keep the '@' only when the match actually consumed one (the truncation-safe
