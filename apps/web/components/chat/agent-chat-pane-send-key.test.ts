@@ -276,6 +276,8 @@ describe('S296-S5 Control-Pane composer keydown (DOM level)', () => {
       // consumer by these same rules there:
       'components/assistant/agent-chat.tsx',
       'components/assistant/agent-chat-avatar-header.test.ts',
+      // #373: swaps the same container seam to mount AgentChat without an AG-UI run.
+      'components/assistant/agent-chat-typing-render.test.ts',
     ]);
     const offenders: string[] = [];
     const check = (abs: string, relPath: string) => {

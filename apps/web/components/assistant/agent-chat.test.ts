@@ -40,6 +40,18 @@ function props(state: Partial<AgentChatState>, extra: Partial<Parameters<View['A
   };
 }
 
+const REACT_MEMO = Symbol.for('react.memo');
+
+/** Plain function component, or the inner function of a React.memo wrapper (#373). */
+function componentFunction(type: unknown): ((props: unknown) => React.ReactNode) | null {
+  if (typeof type === 'function') return type as (props: unknown) => React.ReactNode;
+  if (type && typeof type === 'object' && (type as { $$typeof?: symbol }).$$typeof === REACT_MEMO) {
+    const inner = (type as { type?: unknown }).type;
+    if (typeof inner === 'function') return inner as (props: unknown) => React.ReactNode;
+  }
+  return null;
+}
+
 /** Buttons in the rendered tree: label + props. */
 function buttons(node: React.ReactNode): Array<{ label: string; disabled: boolean; onClick?: () => void; type?: string }> {
   const out: Array<{ label: string; disabled: boolean; onClick?: () => void; type?: string }> = [];
@@ -63,7 +75,10 @@ function buttons(node: React.ReactNode): Array<{ label: string; disabled: boolea
       return;
     }
     if (n.type === WidgetToolCall) return;
-    if (typeof n.type === 'function') return walk((n.type as (p: unknown) => React.ReactNode)(p));
+    // #373: transcript rows and the list are React.memo (an object type). Expand the inner function
+    // the same way a plain function component is expanded, so Load previous stays reachable.
+    const fn = componentFunction(n.type);
+    if (fn) return walk(fn(p));
     walk(p.children);
   };
   walk(node);

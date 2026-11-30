@@ -175,6 +175,10 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         'lib/chat/registry-chat-session-id-332-s1.test.ts',
         // TB-HOTFIX-REDACT: SSR notice render seed — CI must actually run it (MUST-CI).
         'components/assistant/agent-chat-notice-redact-render.test.ts',
+        // #373: no-op poll identity and typing render counts.
+        'lib/agui/client/chat-history-identity.test.ts',
+        'components/assistant/agent-dms-poll-identity.test.ts',
+        'components/assistant/agent-chat-typing-render.test.ts',
       ]].sort(),
       'web harness suite is exactly these files — add/remove deliberately, in both places',
     );

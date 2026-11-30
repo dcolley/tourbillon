@@ -24,6 +24,41 @@ export interface UseAgentDmsOptions {
   fetchImpl?: typeof fetch;
 }
 
+function dmPollKey(mail: AgentDm): string {
+  const from = mail.fromAgent;
+  const to = mail.toAgent;
+  return [
+    mail.id,
+    mail.companyId,
+    mail.fromAgentId,
+    mail.toAgentId,
+    mail.body,
+    mail.inReplyTo ?? '',
+    mail.createdAt,
+    from?.id ?? '',
+    from?.name ?? '',
+    from?.urlKey ?? '',
+    to?.id ?? '',
+    to?.name ?? '',
+    to?.urlKey ?? '',
+  ].join('\u0000');
+}
+
+/**
+ * #373: a 5s poll that returns the same DMs (id, body, parties, time, same order) keeps the
+ * previous array. A changed row returns the new array.
+ */
+export function retainAgentDmList(previous: AgentDm[], next: AgentDm[]): AgentDm[] {
+  if (previous === next) return previous;
+  if (previous.length !== next.length) return next;
+  for (let i = 0; i < previous.length; i++) {
+    const prev = previous[i]!;
+    const incoming = next[i]!;
+    if (prev !== incoming && dmPollKey(prev) !== dmPollKey(incoming)) return next;
+  }
+  return previous;
+}
+
 /** One read of the agent's DMs. Throws on a non-2xx answer or a malformed body. */
 export async function fetchAgentDms(
   companyId: string,
@@ -65,7 +100,14 @@ export function useAgentDms(
       inflight = ctl;
       fetchAgentDms(companyId, agentId, { fetchImpl, signal: ctl.signal }).then(
         (mails) => {
-          if (alive && inflight === ctl) setState({ key: readKey, mails, status: 'ready', error: null });
+          if (!(alive && inflight === ctl)) return;
+          // #373: an unchanged payload keeps the previous state object, so the chat does not re-render.
+          setState((s) => {
+            if (s.key !== readKey) return { key: readKey, mails, status: 'ready', error: null };
+            const kept = retainAgentDmList(s.mails, mails);
+            if (kept === s.mails && s.status === 'ready' && s.error === null) return s;
+            return { key: readKey, mails: kept, status: 'ready', error: null };
+          });
         },
         (err: unknown) => {
           if (!alive || inflight !== ctl || ctl.signal.aborted) return;

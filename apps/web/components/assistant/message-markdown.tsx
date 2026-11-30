@@ -188,8 +188,20 @@ export const chatMarkdownComponents: Components = {
 
 const REMARK_PLUGINS = [remarkGfm];
 
-/** Markdown for one chat message. */
-export function ChatMarkdown({ text, className }: { text: string; className?: string }) {
+/**
+ * Markdown for one chat message. Memoised on `text` / `className` so a parent re-render does not
+ * re-parse an unchanged message (#373). `onRender` is a test probe; production callers omit it.
+ */
+export const ChatMarkdown = React.memo(function ChatMarkdown({
+  text,
+  className,
+  onRender,
+}: {
+  text: string;
+  className?: string;
+  onRender?: () => void;
+}) {
+  onRender?.();
   return (
     <div className={`break-words leading-relaxed ${className ?? ''}`} data-chat-markdown>
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={chatMarkdownComponents} urlTransform={chatUrlTransform}>
@@ -197,4 +209,4 @@ export function ChatMarkdown({ text, className }: { text: string; className?: st
       </ReactMarkdown>
     </div>
   );
-}
+});
