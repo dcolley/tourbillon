@@ -74,7 +74,7 @@ function redactUrlCredentials(text: string): string {
     // Scheme charset run before '://' — bounded by the rule's {0,64} anyway.
     let start = at;
     const lo = Math.max(0, at - 64);
-    while (start > lo && /[A-Za-z0-9+.\-]/.test(text[start - 1])) start--;
+    while (start > lo && /[A-Za-z0-9+.-]/.test(text[start - 1])) start--;
     const seg = text.slice(start, end);
     out += text.slice(pos, start) + seg.replace(F8_WITH_AT, f8Keep).replace(F8_NO_AT, f8Keep);
     pos = end;
