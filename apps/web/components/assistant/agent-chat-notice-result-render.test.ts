@@ -122,4 +122,38 @@ describe('agent-chat notice result render', () => {
     assert.match(html, /data-error-details/);
     assert.match(html, /\[redacted\]/);
   });
+  // ─── TB-384-FIX2 partial E: "Show full result" really expands ────────────────────────
+  const doneNotice = (id: string, taskId: string): AgentChatItem => ({
+    kind: 'notice',
+    id,
+    noticeKind: 'task-progress',
+    stage: 'done',
+    text: `Background task done: \"${id}\"`,
+    taskId,
+  });
+
+  it('E1: resultExpansion renders the stored (capped, redacted) text for THIS task only', () => {
+    const expanded: AgentChatItem = {
+      ...doneNotice('na', 'task-a'),
+      resultExpansion: { loading: false, text: 'FULL-CAPPED RESULT [redacted] tail' },
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(AgentChatView, viewProps({ items: [expanded, doneNotice('nb', 'task-b')] })),
+    );
+    const rows = html.match(/data-full-result=""/g) ?? [];
+    assert.equal(rows.length, 1, 'exactly one expansion row — never on the sibling notice');
+    assert.match(html, /data-full-result=""[^>]*data-task-id="task-a"|data-task-id="task-a"[^>]*data-full-result=""/);
+    assert.ok(html.includes('FULL-CAPPED RESULT [redacted] tail'));
+    assert.equal(html.includes('FULL-CAPPED RESULT [redacted] tail" data-task-id="task-b'), false);
+  });
+
+  it('E2: loading and error expansion states render distinctly', () => {
+    const loading: AgentChatItem = { ...doneNotice('na', 'task-a'), resultExpansion: { loading: true, text: null } };
+    const errHtml = renderToStaticMarkup(
+      React.createElement(AgentChatView, viewProps({ items: [{ ...doneNotice('na', 'task-a'), resultExpansion: { loading: false, text: null, error: true } }] })),
+    );
+    assert.ok((renderToStaticMarkup(React.createElement(AgentChatView, viewProps({ items: [loading] }))).includes('Loading result…')));
+    assert.ok(errHtml.includes('Could not load the result.'));
+  });
 });
+

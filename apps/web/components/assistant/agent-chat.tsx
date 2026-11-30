@@ -141,6 +141,8 @@ interface ItemViewProps {
   item: AgentChatItem;
   widgets: WidgetHandlers;
   renderProbe?: AssistantRenderProbe;
+  /** TB-384-FIX2 partial E: "Show full result" click handler (stable reference). */
+  onExpandResult?: (taskId: string) => void;
 }
 
 function itemViewPropsEqual(prev: ItemViewProps, next: ItemViewProps): boolean {
@@ -149,11 +151,12 @@ function itemViewPropsEqual(prev: ItemViewProps, next: ItemViewProps): boolean {
     prev.widgets.registry === next.widgets.registry &&
     prev.widgets.onWidgetAnswer === next.widgets.onWidgetAnswer &&
     prev.widgets.onWidgetDismiss === next.widgets.onWidgetDismiss &&
-    prev.renderProbe === next.renderProbe
+    prev.renderProbe === next.renderProbe &&
+    prev.onExpandResult === next.onExpandResult
   );
 }
 
-const ItemView = React.memo(function ItemView({ item, widgets, renderProbe }: ItemViewProps) {
+const ItemView = React.memo(function ItemView({ item, widgets, renderProbe, onExpandResult }: ItemViewProps) {
   renderProbe?.item?.();
   switch (item.kind) {
     case 'user':
@@ -202,9 +205,34 @@ const ItemView = React.memo(function ItemView({ item, widgets, renderProbe }: It
         >
           {noticeText}
           {item.stage === 'done' && item.taskId ? (
-            <a data-notice-expand="" data-task-id={item.taskId} href={`#task-${item.taskId}`}>
-              Show full result
-            </a>
+            <>
+              <a
+                data-notice-expand=""
+                data-task-id={item.taskId}
+                href={`#task-${item.taskId}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onExpandResult?.(item.taskId as string);
+                }}
+              >
+                Show full result
+              </a>
+              {item.resultExpansion ? (
+                <div
+                  className="mt-1 whitespace-pre-wrap rounded border border-border/60 bg-background/60 p-2 text-xs"
+                  data-full-result=""
+                  data-task-id={item.taskId}
+                  data-loading={item.resultExpansion.loading ? 'true' : 'false'}
+                  data-error={item.resultExpansion.error ? 'true' : 'false'}
+                >
+                  {item.resultExpansion.loading
+                    ? 'Loading result…'
+                    : item.resultExpansion.error
+                      ? 'Could not load the result.'
+                      : item.resultExpansion.text ?? 'No result stored.'}
+                </div>
+              ) : null}
+            </>
           ) : null}
           {failedTechnical ? (
             <ErrorDetailsToggle technical={failedTechnical} initiallyOpen={item.detailsOpen} />
@@ -321,6 +349,8 @@ export interface AgentChatViewProps {
   renderProbe?: AssistantRenderProbe;
   /** PTTP-4 (#369): visible while a task-completion wake is being turned into a reply. */
   resultBusy?: { label: string } | null;
+  /** TB-384-FIX2 partial E: "Show full result" handler (client.expandTaskResult). */
+  onExpandResult?: (taskId: string) => void;
 }
 
 function cardLabel(argsText: string | undefined, args?: unknown): string | undefined {
@@ -518,6 +548,8 @@ interface ChatTranscriptProps {
   renderProbe?: AssistantRenderProbe;
   /** PTTP-4 (#369): visible while a task-completion wake is being turned into a reply. */
   resultBusy?: { label: string } | null;
+  /** TB-384-FIX2 partial E: forwarded to done-notice "Show full result". */
+  onExpandResult?: (taskId: string) => void;
 }
 
 function transcriptPropsEqual(prev: ChatTranscriptProps, next: ChatTranscriptProps): boolean {
@@ -538,7 +570,8 @@ function transcriptPropsEqual(prev: ChatTranscriptProps, next: ChatTranscriptPro
     prev.pinned === next.pinned &&
     prev.onJumpToLatest === next.onJumpToLatest &&
     prev.renderProbe === next.renderProbe &&
-    prev.resultBusy?.label === next.resultBusy?.label
+    prev.resultBusy?.label === next.resultBusy?.label &&
+    prev.onExpandResult === next.onExpandResult
   );
 }
 
@@ -594,7 +627,7 @@ const ChatTranscript = React.memo(function ChatTranscript(props: ChatTranscriptP
           const footerFor = footers?.get(row.item.id);
           return (
             <React.Fragment key={row.key}>
-              <ItemView item={row.item} widgets={widgets} renderProbe={props.renderProbe} />
+              <ItemView item={row.item} widgets={widgets} renderProbe={props.renderProbe} onExpandResult={props.onExpandResult} />
               {footerFor && props.assistantFooter?.(footerFor)}
             </React.Fragment>
           );
@@ -808,6 +841,7 @@ export function AgentChatView(props: AgentChatViewProps) {
         onJumpToLatest={props.onJumpToLatest}
         renderProbe={props.renderProbe}
         resultBusy={props.resultBusy}
+        onExpandResult={props.onExpandResult}
       />
       {parked && <ParkedNotice parked={parked} state={state} props={props} />}
       {state.error && !state.reconnecting && (
@@ -1076,6 +1110,7 @@ export function AgentChat({
       assistantFooter={chat.thread ? assistantFooter : undefined}
       renderProbe={renderProbe}
       resultBusy={resultBusy}
+      onExpandResult={chat.expandTaskResult}
       dmActivity={companyId ? <DmActivityStripView summary={dmSummary} onOpen={() => openDm()} /> : undefined}
       dms={dms.mails}
       agentId={agentId}

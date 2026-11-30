@@ -76,6 +76,12 @@ export interface TaskNoticeItem {
   runId?: string;
   at?: string;
   /**
+   * TB-384-FIX2 partial E: inline expansion of the stored (capped, redacted) result for
+   * THIS task, filled by the client when "Show full result" is clicked. Kept out of the
+   * stored row — it is transient view state carried on the item (mergeHistory-stable).
+   */
+  resultExpansion?: { loading?: boolean; text: string | null; error?: boolean };
+  /**
    * PTTP-4: this done notice woke (or is waking) a result turn. The busy row keys on
    * this flag. A title that happens to contain "Result:" does not.
    */
@@ -112,6 +118,39 @@ export function appendTaskResultWake(
     ephemeral: true,
   };
   return { ...state, items: [...state.items, item] };
+}
+
+/**
+ * TB-384-FIX2 partial E: attach (or clear) the inline "Show full result" expansion on the
+ * done notice for THIS taskId. Non-matching items keep their object identity, so a poll or
+ * another task's expansion never re-renders them.
+ */
+export function setNoticeResultExpansion(
+  state: AgentChatState,
+  taskId: string,
+  expansion: { loading?: boolean; text: string | null; error?: boolean } | null,
+): AgentChatState {
+  let changed = false;
+  const items = state.items.map((it) => {
+    if (it.kind !== 'notice' || it.taskId !== taskId || it.ephemeral) return it;
+    const current = (it as TaskNoticeItem).resultExpansion;
+    if ((current ?? null) === (expansion ?? null)) return it;
+    changed = true;
+    const next = { ...it } as TaskNoticeItem;
+    if (expansion) next.resultExpansion = expansion;
+    else delete next.resultExpansion;
+    return next;
+  });
+  return changed ? { ...state, items } : state;
+}
+
+function sameResultExpansion(
+  a?: { loading?: boolean; text: string | null; error?: boolean },
+  b?: { loading?: boolean; text: string | null; error?: boolean },
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.loading === b.loading && a.text === b.text && a.error === b.error;
 }
 
 export type AgentChatItem =
@@ -633,7 +672,8 @@ function chatItemEqual(a: AgentChatItem, b: AgentChatItem): boolean {
         a.taskId === b.taskId &&
         a.runId === b.runId &&
         a.resultWake === b.resultWake &&
-        a.ephemeral === b.ephemeral
+        a.ephemeral === b.ephemeral &&
+        sameResultExpansion(a.resultExpansion, b.resultExpansion)
       );
     case 'tool':
       return (

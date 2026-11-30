@@ -60,6 +60,7 @@ import {
   seedHistory,
   setParked,
   settleAfterResume,
+  setNoticeResultExpansion,
   setWidgetSend,
   TOOL_DETACHED_MESSAGE,
   type AgentChatError,
@@ -268,6 +269,30 @@ export class AgentChatClient {
   private update(fn: (s: AgentChatState) => AgentChatState) {
     this.set(fn(this.state));
   }
+
+  /**
+   * TB-384-FIX2 partial E: "Show full result" — read the stored (capped, redacted) result
+   * for EXACTLY this task through the agent-scoped route and expand its done notice inline.
+   * The URL is built solely from opts.agentId + the given taskId: an expansion can never
+   * surface another task's result, and another agent's task answers 404 like getMyTask.
+   */
+  expandTaskResult = async (taskId: string): Promise<void> => {
+    if (this.disposed) return;
+    this.update((s) => setNoticeResultExpansion(s, taskId, { loading: true, text: null }));
+    try {
+      const res = await this.fetchImpl(
+        `/api/chat/${encodeURIComponent(this.opts.agentId)}/tasks/${encodeURIComponent(taskId)}`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+      );
+      if (!res.ok) throw new Error(`task result read failed: ${res.status}`);
+      const body = (await res.json()) as { result?: string | null };
+      if (this.disposed) return;
+      this.update((s) => setNoticeResultExpansion(s, taskId, { loading: false, text: body.result ?? null }));
+    } catch {
+      if (this.disposed) return;
+      this.update((s) => setNoticeResultExpansion(s, taskId, { loading: false, text: null, error: true }));
+    }
+  };
 
   private setItem(id: string, patch: Partial<Extract<AgentChatItem, { kind: 'user' }>>) {
     this.update((s) => ({

@@ -74,6 +74,7 @@ export const HARNESS_TEST_FILES = [
   'lib/assistant/task-result-busy.test.ts',
   // PTTP-4 (#369): notice result DOM, and the production wake context key set.
   'components/assistant/agent-chat-notice-result-render.test.ts',
+  'app/api/chat/tasks-result/route-result.test.ts',
   'lib/assistant/task-progress-bridge-tb369.test.ts',
 ];
 

@@ -239,4 +239,64 @@ describe('TB-363 open-page notice delivery (agent-chat-client)', () => {
     assert.equal(ephem().length, 1, 'a poke for another thread is ignored');
     client.dispose();
   });
+  it('E3 (partial E): expandTaskResult reads ONLY this task through the scoped route and expands only that notice', async () => {
+    const reads: string[] = [];
+    const signalRowFor = (id: string, taskId: string) => ({
+      id,
+      role: 'signal',
+      content: {
+        format: 2,
+        parts: [{ type: 'text', text: 'Background task done: \"Ship the runbook\".' }],
+        metadata: {
+          signal: { id, type: 'reactive', tagName: 'task-progress', attributes: { taskId, runId: 'run-1', stage: 'done', status: 'succeeded' } },
+        },
+      },
+      type: 'task-progress',
+    });
+    const { client, stored } = resumable(runAndControls(), {
+      fetch: (async (url: string, init: RequestInit) => {
+        const u = new URL(String(url), 'http://local');
+        if (u.pathname.startsWith('/api/chat/')) {
+          reads.push(String(url));
+          return new Response(JSON.stringify({ id: 'task-1', title: 'T', status: 'done', result: 'FULL [redacted] result' }), {
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (u.pathname.endsWith('/messages')) {
+          const limit = Number(u.searchParams.get('limit') ?? String(stored.length));
+          const page = stored.slice(Math.max(0, stored.length - limit));
+          return new Response(JSON.stringify({ messages: page, hasMore: false }), { headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+    stored.push(signalRowFor('sig-e3-a', 'task-1'), signalRowFor('sig-e3-b', 'task-2'));
+    client.handleTaskNotice({ threadId: THREAD });
+    await until(() => notices(client.getState()).length === 2, 2000, 'both done notices merged');
+    const siblingBefore = notices(client.getState()).find((i) => i.taskId === 'task-2');
+
+    const inflight = client.expandTaskResult('task-1');
+    assert.equal(
+      notices(client.getState()).find((i) => i.taskId === 'task-1')?.resultExpansion?.loading,
+      true,
+      'loading state lands synchronously',
+    );
+    await inflight;
+
+    assert.deepEqual(reads, ['/api/chat/alice/tasks/task-1'], 'URL carries exactly the client agent + this taskId');
+    const n1 = notices(client.getState()).find((i) => i.taskId === 'task-1');
+    assert.equal(n1?.resultExpansion?.loading, false);
+    assert.equal(n1?.resultExpansion?.text, 'FULL [redacted] result');
+    const n2 = notices(client.getState()).find((i) => i.taskId === 'task-2');
+    assert.equal(n2?.resultExpansion, undefined, 'the sibling notice never gains an expansion');
+    assert.equal(n2?.text, siblingBefore?.text);
+    // A constant-URL client would re-read task-1 here: the second expansion must address
+    // its OWN task and land only on the second notice.
+    await client.expandTaskResult('task-2');
+    assert.deepEqual(reads, ['/api/chat/alice/tasks/task-1', '/api/chat/alice/tasks/task-2'],
+      'each expansion addresses exactly its own taskId');
+    assert.equal(notices(client.getState()).find((i) => i.taskId === 'task-2')?.resultExpansion?.text, 'FULL [redacted] result');
+    client.dispose();
+  });
 });
+
