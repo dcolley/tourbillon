@@ -9,6 +9,8 @@
  * Messages are Mastra v2 memory messages (`content.parts`: text, reasoning, tool-invocation, …).
  */
 import { stripDashboardContext } from '@/lib/chat/dashboard-context';
+// TB-HOTFIX-REDACT (MUST-4): the web notice path re-applies the ONE redactor defensively.
+import { redactErrorText, stripNoticeDirectives } from '@/lib/agui/redact-error';
 import type { AgentChatItem } from './chat-state';
 import { AguiThreadBootstrapError, isUsableAguiId } from './thread-bootstrap';
 
@@ -155,25 +157,109 @@ const isUserTurn = (m: StoredThreadMessage) => m.role === 'user' || m.role === '
  * data-user-message, so the row's text is '' and the user-turn branch dropped it). Surface it
  * as its own notice item; the model may say nothing, the notice still shows.
  */
-function signalBag(message: StoredThreadMessage): { contents?: unknown; tagName?: unknown; type?: unknown; attributes?: unknown } | null {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Task-progress signal as Mastra 1.81 `signalToDBMessage` stores it, after parsing.
+ * `metadata.technical` is a real string: the full redacted text Mastra persists at
+ * `content.metadata.signal.metadata.technical` (capped at 2000). The 120-char attribute
+ * bag is not part of this shape — the notice does not read it.
+ */
+interface ParsedTaskProgressAttributes {
+  stage?: string;
+  status?: string;
+  title?: string;
+  taskId?: string;
+  runId?: string;
+}
+
+interface ParsedTaskProgressMetadata {
+  technical: string;
+}
+
+interface ParsedTaskProgressSignal {
+  contents?: string;
+  tagName?: string;
+  type?: string;
+  attributes?: ParsedTaskProgressAttributes;
+  metadata?: ParsedTaskProgressMetadata;
+}
+
+function parseAttributes(value: unknown): ParsedTaskProgressAttributes | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const attributes: ParsedTaskProgressAttributes = {};
+  const stage = optionalString(value.stage);
+  const status = optionalString(value.status);
+  const title = optionalString(value.title);
+  const taskId = optionalString(value.taskId);
+  const runId = optionalString(value.runId);
+  if (stage) attributes.stage = stage;
+  if (status) attributes.status = status;
+  if (title) attributes.title = title;
+  if (taskId) attributes.taskId = taskId;
+  if (runId) attributes.runId = runId;
+  return Object.keys(attributes).length > 0 ? attributes : undefined;
+}
+
+function parseSignalMetadata(value: unknown): ParsedTaskProgressMetadata | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const technical = optionalString(value.technical);
+  return technical ? { technical } : undefined;
+}
+
+/** Narrow a raw signal object to the fields the notice renderer reads. */
+function parseTaskProgressSignal(raw: unknown): ParsedTaskProgressSignal | null {
+  if (!isPlainObject(raw)) return null;
+  const contents = optionalString(raw.contents);
+  const tagName = optionalString(raw.tagName);
+  const type = optionalString(raw.type);
+  const attributes = parseAttributes(raw.attributes);
+  const metadata = parseSignalMetadata(raw.metadata);
+  return {
+    ...(contents ? { contents } : {}),
+    ...(tagName ? { tagName } : {}),
+    ...(type ? { type } : {}),
+    ...(attributes ? { attributes } : {}),
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+function signalBag(message: StoredThreadMessage): ParsedTaskProgressSignal | null {
   const parts = partsOf(message.content);
-  const signalPart = parts?.find(
-    (p) => p.type === 'data-signal' && ((p.data as Record<string, unknown> | undefined)?.tagName ?? (p as Record<string, unknown>).tagName) === 'task-progress',
-  );
-  if (signalPart) return (signalPart.data ?? signalPart) as Record<string, unknown>;
-  const meta = (message.content as { metadata?: { signal?: Record<string, unknown> } } | null | undefined)?.metadata?.signal;
-  if (meta && (meta.tagName ?? meta.type) === 'task-progress') {
+  const signalPart = parts?.find((p) => {
+    if (p.type !== 'data-signal') return false;
+    const data = isPlainObject(p.data) ? p.data : p;
+    return data.tagName === 'task-progress';
+  });
+  if (signalPart) return parseTaskProgressSignal(isPlainObject(signalPart.data) ? signalPart.data : signalPart);
+  const meta = (message.content as { metadata?: { signal?: unknown } } | null | undefined)?.metadata?.signal;
+  if (isPlainObject(meta) && (meta.tagName ?? meta.type) === 'task-progress') {
     // Mastra 1.81 stores an accepted signal as role 'signal' with a plain TEXT part plus
-    // content.metadata.signal ({id,type,tagName,createdAt,acceptedAt,attributes}) — the human
-    // line is the text part (verified against real PG rows in the TN cells), and the row also
-    // carries top-level `type: 'task-progress'`.
-    const text = parts?.find((p) => p.type === 'text') as { text?: unknown } | undefined;
-    return { ...meta, ...(typeof text?.text === 'string' && text.text ? { contents: text.text } : {}) };
+    // content.metadata.signal ({id, type, tagName, createdAt, acceptedAt, attributes,
+    // metadata, author, transient}) — the human line is the text part (verified against
+    // real PG rows in the TN cells). Redacted technical text is signal.metadata.technical,
+    // not a top-level `technical` (signalToDBMessage does not keep one).
+    const parsed = parseTaskProgressSignal(meta);
+    if (!parsed) return null;
+    const text = parts?.find((p) => p.type === 'text');
+    const textContents = text && typeof text.text === 'string' && text.text ? text.text : undefined;
+    return textContents ? { ...parsed, contents: textContents } : parsed;
   }
   if ((message as { type?: unknown }).type === 'task-progress') {
-    const text = parts?.find((p) => p.type === 'text') as { text?: unknown } | undefined;
+    const text = parts?.find((p) => p.type === 'text');
     const attrs = (message as { attributes?: unknown }).attributes;
-    return { tagName: 'task-progress', type: 'task-progress', ...(typeof text?.text === 'string' ? { contents: text.text } : {}), ...(attrs ? { attributes: attrs } : {}) };
+    return parseTaskProgressSignal({
+      tagName: 'task-progress',
+      type: 'task-progress',
+      ...(text && typeof text.text === 'string' ? { contents: text.text } : {}),
+      ...(attrs ? { attributes: attrs } : {}),
+    });
   }
   return null;
 }
@@ -205,10 +291,10 @@ function taskProgressNoticeItem(message: StoredThreadMessage): AgentChatItem | n
   if (message.role !== 'signal') return null;
   const bag = signalBag(message);
   if (!bag) return null;
-  const attrs = (bag.attributes && typeof bag.attributes === 'object' ? bag.attributes : {}) as Record<string, unknown>;
-  const stage = typeof attrs.stage === 'string' && attrs.stage ? attrs.stage : typeof bag.type === 'string' ? bag.type : 'update';
-  const title = typeof attrs.title === 'string' && attrs.title ? attrs.title : undefined;
-  const rawContents = typeof bag.contents === 'string' ? bag.contents : '';
+  const attrs = bag.attributes ?? {};
+  const stage = attrs.stage ?? bag.type ?? 'update';
+  const title = attrs.title;
+  const rawContents = bag.contents ?? '';
   const label =
     stage === 'waiting_on_user'
       ? 'Waiting on you'
@@ -221,15 +307,29 @@ function taskProgressNoticeItem(message: StoredThreadMessage): AgentChatItem | n
             : stage === 'needs_review'
               ? 'Needs another look'
               : stage;
-  const text = rawContents.trim() || `Task ${label}${title ? `: "${title}"` : ''}.`;
-  const taskId = typeof attrs.taskId === 'string' ? attrs.taskId : undefined;
-  const runId = typeof attrs.runId === 'string' ? attrs.runId : undefined;
+  // TB-HOTFIX-REDACT (MUST-4 / M13 / N1a): DEFENSIVE redaction + directive strip on the
+  // RELOAD path — a legacy stored row whose contents were written before the hotfix (raw
+  // engine text + model directives) must still render clean. The failed toggle reads ONLY
+  // `content.metadata.signal.metadata.technical` (the full redacted text Mastra persists,
+  // capped at 2000). It does not fall back to the 120-char attribute-bag copy. A legacy
+  // row with no metadata slot still uses its redacted raw contents.
+  const text =
+    stripNoticeDirectives(redactErrorText(rawContents)).trim() ||
+    `Task ${label}${title ? `: "${title}"` : ''}.`;
+  const persistedTechnical = bag.metadata?.technical;
+  // Directives never belong in the toggle body either (M13: a legacy row's raw contents
+  // is the fallback body — the model-directed sentences must be stripped there too).
+  const technical =
+    stage === 'failed' ? redactErrorText(stripNoticeDirectives(persistedTechnical ?? rawContents)) : undefined;
+  const taskId = attrs.taskId;
+  const runId = attrs.runId;
   return {
     kind: 'notice',
     id: `${message.id}:notice`,
     noticeKind: 'task-progress',
     stage,
     text,
+    ...(technical ? { technical } : {}),
     ...(taskId ? { taskId } : {}),
     ...(runId ? { runId } : {}),
   };
