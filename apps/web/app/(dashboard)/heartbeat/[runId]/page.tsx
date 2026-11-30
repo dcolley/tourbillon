@@ -13,6 +13,7 @@ import { JobDetailLive } from '../../jobs/[queue]/[jobId]/job-detail-live';
 import { ChatPageContext } from '@/components/chat/chat-page-context';
 import { OpenInChatButton } from '@/components/chat/open-in-chat-button';
 import { HeartbeatRunHeaderActions } from './heartbeat-run-header-actions';
+import { HeartbeatRunStatusLive } from './heartbeat-run-status-live';
 import { HeartbeatRunQueryToast } from './heartbeat-run-query-toast';
 import { requireBoardSession } from '@/lib/company';
 import { wakeContextSummary } from '@/lib/wake-context-summary';
@@ -64,7 +65,12 @@ export default async function HeartbeatRunPage({
             >
               ← Back to heartbeats
             </Link>
-            <h1 className="text-2xl font-bold tracking-tight mt-2">Heartbeat</h1>
+            <div className="mt-2 flex items-center gap-3">
+              <h1 className="text-2xl font-bold tracking-tight">Heartbeat</h1>
+              {/* #385: live run-status badge in the header so it stays visible on
+                  both the Overview and Observability tabs. */}
+              <HeartbeatRunStatusLive runId={run.id} initialStatus={run.status} />
+            </div>
             <p className="font-mono text-sm text-muted-foreground mt-1 break-all">{run.id}</p>
             <p className="text-muted-foreground">
               {agent ? (
