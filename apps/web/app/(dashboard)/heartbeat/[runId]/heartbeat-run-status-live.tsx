@@ -9,6 +9,14 @@ import { HeartbeatRunStatusBadge } from '@/lib/heartbeat-status-badge';
 const POLL_INTERVAL_MS = 2000;
 
 /**
+ * TB-386 (MUST-2): `timed_out` is a terminal stop for THIS poller even though it is
+ * not a member of the shared TERMINAL_HEARTBEAT_STATUSES set (the db/scheduler
+ * resurrection rules deliberately do not include it, so we extend locally instead of
+ * widening the shared set). A timed_out run is finished — stop polling.
+ */
+const POLL_TERMINAL_EXTRA_STATUSES: ReadonlySet<string> = new Set(['timed_out']);
+
+/**
  * #385: the run-status badge in the heartbeat detail page header.
  *
  * page.tsx is a server component, so the badge needs a client island to stay
@@ -28,6 +36,7 @@ export function HeartbeatRunStatusLive({
   const [status, setStatus] = useState(initialStatus);
 
   useEffect(() => {
+    if (POLL_TERMINAL_EXTRA_STATUSES.has(status)) return;
     if (TERMINAL_HEARTBEAT_STATUSES.has(status as never)) return;
 
     const interval = setInterval(async () => {
