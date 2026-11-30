@@ -322,10 +322,10 @@ describe("TB-364 history-layer redaction (gate MUST-3/MUST-5)", () => {
     assert.equal(user.attempts, 1, "A23: attempts read from the stored marker");
   });
 
-  it("M70/MUST-5: chatItemsFromStoredMessages(legacyFailedRow) gives notice item.text with no secret and no directive", () => {
+  function m70LegacyRow(): StoredThreadMessage {
     const rawContents = 'Background task "Sync" FAILED: provider key ' + SK_HIST + ' rejected. Report the failure; do NOT present it as waiting on their input. Tell the human it failed.';
     assert.ok(rawContents.includes(SK_HIST_BODY) && /Tell the human/i.test(rawContents), "fixture self-check");
-    const legacyFailedRow = {
+    return {
       id: "sig-m70-1",
       role: "signal",
       content: {
@@ -342,19 +342,28 @@ describe("TB-364 history-layer redaction (gate MUST-3/MUST-5)", () => {
       },
       type: "task-progress",
     } as unknown as StoredThreadMessage;
-    const n = notices(chatItemsFromStoredMessages([legacyFailedRow]));
+  }
+
+  it("M70/MUST-5: chatItemsFromStoredMessages(legacyFailedRow) gives notice item.text with no secret and no directive", () => {
+    const n = notices(chatItemsFromStoredMessages([m70LegacyRow()]));
     assert.equal(n.length, 1);
     assert.equal(n[0]!.stage, "failed");
     assert.ok(!n[0]!.text!.includes(SK_HIST_BODY), "M70: secret survives at the HISTORY layer; item.text=" + n[0]!.text);
     assert.ok(!/sk-[A-Za-z0-9]/.test(n[0]!.text!), "M70: sk- shape in item.text; got " + n[0]!.text);
     assert.ok(!/Tell the human/i.test(n[0]!.text!), "M70: model directive survives item.text; got " + n[0]!.text);
-    // TB-364 contract M71 (rev4 §5 line 354): the failed-notice item.technical is built at
-    // thread-history.ts:421 via redactErrorText(stripNoticeDirectives(...)). The view re-redacts
-    // on render (A42/M64 site), so only a CONSTRUCTED-item assertion kills the M71 mutant.
+    assert.ok(/FAILED/i.test(n[0]!.text!), "the human-facing failure line still survives (M11)");
+  });
+
+  // TB-364 contract M71 (rev4 §5 line 354), own cell so the M71 kill has its own leaf:
+  // the failed-notice item.technical is built at thread-history.ts via
+  // redactErrorText(stripNoticeDirectives(...)). The view re-redacts on render
+  // (A42/M64 site), so only a CONSTRUCTED-item assertion kills the M71 mutant.
+  it("M71: constructed failed-notice item.technical is redacted and directive-free at the HISTORY layer", () => {
+    const n = notices(chatItemsFromStoredMessages([m70LegacyRow()]));
+    assert.equal(n.length, 1);
     assert.equal(typeof n[0]!.technical, "string", "failed notice carries item.technical");
     assert.ok(!n[0]!.technical!.includes(SK_HIST_BODY), "M71: raw secret survives at the HISTORY technical layer; got " + n[0]!.technical);
     assert.ok(!/sk-[A-Za-z0-9]/.test(n[0]!.technical!), "M71: sk- shape in constructed item.technical; got " + n[0]!.technical);
     assert.ok(!/Tell the human/i.test(n[0]!.technical!), "M71: model directive survives item.technical; got " + n[0]!.technical);
-    assert.ok(/FAILED/i.test(n[0]!.text!), "the human-facing failure line still survives (M11)");
   });
 });
