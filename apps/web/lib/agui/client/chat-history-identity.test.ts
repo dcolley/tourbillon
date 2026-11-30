@@ -127,6 +127,40 @@ describe('#373 mergeHistory / mergeHistoryPage referential identity', () => {
     assert.equal(polled, opened);
   });
 
+  it('a field change replaces that row; unchanged rows keep their reference', () => {
+    const sibling = assistant('a1', 'stay');
+    const shown = notice('n1', 'Started "Ship".', { stage: 'started', taskId: 't1', runId: 'r1' });
+    const swap = (next: AgentChatItem) => {
+      const local = state([sibling, shown]);
+      const merged = mergeHistory(local, [{ ...sibling }, next]);
+      assert.notEqual(merged, local);
+      assert.equal(merged.items[0], sibling, 'the unchanged assistant row is the same object');
+      assert.notEqual(merged.items[1], shown, 'the edited notice is a new object');
+      return merged.items[1]!;
+    };
+    assert.equal((swap({ ...shown, text: 'Done "Ship".' } as AgentChatItem) as { text: string }).text, 'Done "Ship".');
+    assert.equal((swap({ ...shown, stage: 'done' } as AgentChatItem) as { stage: string }).stage, 'done');
+    assert.equal((swap({ ...shown, taskId: 't2' } as AgentChatItem) as { taskId?: string }).taskId, 't2');
+    assert.equal((swap({ ...shown, runId: 'r2' } as AgentChatItem) as { runId?: string }).runId, 'r2');
+
+    const sent = user('u1', 'Hi');
+    const delivery = mergeHistory(state([sibling, sent]), [{ ...sibling }, { ...sent, delivery: 'failed' } as AgentChatItem]);
+    assert.equal(delivery.items[0], sibling);
+    assert.notEqual(delivery.items[1], sent);
+    assert.equal((delivery.items[1] as { delivery: string }).delivery, 'failed');
+
+    const tool: AgentChatItem = { kind: 'tool', id: 'c1', name: 'ask', argsText: '{}', status: 'done', result: 'ok' };
+    const status = mergeHistory(state([sibling, tool]), [{ ...sibling }, { ...tool, status: 'error' }]);
+    assert.equal(status.items[0], sibling);
+    assert.notEqual(status.items[1], tool);
+    assert.equal((status.items[1] as { status: string }).status, 'error');
+
+    const result = mergeHistory(state([sibling, tool]), [{ ...sibling }, { ...tool, result: 'nope' }]);
+    assert.equal(result.items[0], sibling);
+    assert.notEqual(result.items[1], tool);
+    assert.equal((result.items[1] as { result?: string }).result, 'nope');
+  });
+
   it('a waiting tool keeps its local object, and an identical poll does not allocate', () => {
     const tool: AgentChatItem = { kind: 'tool', id: 'c1', name: 'ask', argsText: '{}', status: 'awaiting_approval' };
     const local = state([tool]);

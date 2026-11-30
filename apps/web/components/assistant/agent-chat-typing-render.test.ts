@@ -217,6 +217,102 @@ describe('#373 typing does not re-render the transcript', () => {
     assert.match(dom.document.body.innerHTML, /Hello <strong>there<\/strong>!/);
   });
 
+  it('a new row object with the same text does not re-parse markdown', async () => {
+    const seen = counts();
+    const probe = probeFor(seen);
+    function Harness() {
+      const [generation, setGeneration] = React.useState(0);
+      const state = React.useMemo(() => readyState([user, { ...reply }, second]), [generation]);
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', {
+          type: 'button',
+          'aria-label': 'replace-same',
+          onClick: () => setGeneration((n) => n + 1),
+        }),
+        React.createElement(AgentChatView, {
+          phase: 'ready',
+          setupError: null,
+          state,
+          draft: '',
+          onDraftChange: noop,
+          onSend: noop,
+          onSteer: noop,
+          onStop: noop,
+          onToolDecision: noop,
+          onDismissError: noop,
+          renderProbe: probe,
+        }),
+      );
+    }
+    await mount(React.createElement(Harness));
+    assert.equal(seen.markdown, 2);
+    const afterMount = { ...seen };
+    const replace = dom.document.querySelector('[aria-label="replace-same"]') as HTMLButtonElement;
+    await act(async () => {
+      replace.click();
+    });
+    assert.equal(seen.transcript, afterMount.transcript + 1, 'the list renders for the new row object');
+    assert.equal(seen.item, afterMount.item + 1, 'the replaced row renders');
+    assert.equal(seen.markdown, afterMount.markdown, 'same text does not re-parse markdown');
+    assert.match(dom.document.body.innerHTML, /Hello <strong>there<\/strong>/);
+  });
+
+  it('an edited notice renders a raw secret redacted', async () => {
+    const secret = 'sk-test-ABCDEFGHIJKLMNOPQRSTUVWX';
+    const clean = 'Background task FAILED: worker died.';
+    function Harness() {
+      const [text, setText] = React.useState(clean);
+      const state = React.useMemo(
+        () =>
+          readyState([
+            {
+              kind: 'notice' as const,
+              id: 'n1',
+              noticeKind: 'task-progress' as const,
+              stage: 'failed',
+              text,
+            },
+          ]),
+        [text],
+      );
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', {
+          type: 'button',
+          'aria-label': 'edit-notice',
+          onClick: () => setText(`Background task FAILED: ${secret}`),
+        }),
+        React.createElement(AgentChatView, {
+          phase: 'ready',
+          setupError: null,
+          state,
+          draft: '',
+          onDraftChange: noop,
+          onSend: noop,
+          onSteer: noop,
+          onStop: noop,
+          onToolDecision: noop,
+          onDismissError: noop,
+          renderProbe: probeFor(counts()),
+        }),
+      );
+    }
+    await mount(React.createElement(Harness));
+    assert.match(dom.document.body.textContent ?? '', /worker died/);
+    assert.equal((dom.document.body.textContent ?? '').includes(secret), false);
+    const edit = dom.document.querySelector('[aria-label="edit-notice"]') as HTMLButtonElement;
+    await act(async () => {
+      edit.click();
+    });
+    const shown = dom.document.body.textContent ?? '';
+    assert.equal(shown.includes(secret), false, 'the edited notice must not show the raw secret');
+    assert.match(shown, /\[redacted\]/);
+    assert.match(shown, /Background task FAILED:/);
+  });
+
   it('the live composer owns the draft: a keystroke does not re-render AgentChat or the transcript', async () => {
     const seen = counts();
     const probe = probeFor(seen);

@@ -63,6 +63,12 @@ export const HARNESS_TEST_FILES = [
   'lib/agui/client/chat-history-identity.test.ts',
   'components/assistant/agent-dms-poll-identity.test.ts',
   'components/assistant/agent-chat-typing-render.test.ts',
+  // #373 hold: send-key / stopping pins, the live composer, the DM hook, and keystroke latency.
+  'components/assistant/agent-chat-send-key.test.ts',
+  'components/assistant/agent-chat-stopping-silent.test.ts',
+  'components/assistant/agent-chat-composer-live.test.ts',
+  'components/assistant/agent-dms-hook-identity.test.ts',
+  'components/assistant/agent-chat-keystroke-latency.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';

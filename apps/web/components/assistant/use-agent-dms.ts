@@ -85,6 +85,8 @@ export function useAgentDms(
   // previous agent's DMs (it starts over as loading).
   const key = companyId ? `${companyId}\u0000${agentId}` : null;
   const [state, setState] = React.useState<AgentDmsState & { key: string | null }>({ key, mails: [], status: key ? 'loading' : 'idle', error: null });
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
   const [tick, setTick] = React.useState(0);
   const refresh = React.useCallback(() => setTick((t) => t + 1), []);
 
@@ -101,19 +103,30 @@ export function useAgentDms(
       fetchAgentDms(companyId, agentId, { fetchImpl, signal: ctl.signal }).then(
         (mails) => {
           if (!(alive && inflight === ctl)) return;
-          // #373: an unchanged payload keeps the previous state object, so the chat does not re-render.
-          setState((s) => {
-            if (s.key !== readKey) return { key: readKey, mails, status: 'ready', error: null };
+          // #373: an unchanged payload must not call setState. Returning the same state from the
+          // updater still schedules a render when this fiber has a pending lane (the poll timer).
+          const s = stateRef.current;
+          if (s.key === readKey) {
             const kept = retainAgentDmList(s.mails, mails);
-            if (kept === s.mails && s.status === 'ready' && s.error === null) return s;
-            return { key: readKey, mails: kept, status: 'ready', error: null };
-          });
+            if (kept === s.mails && s.status === 'ready' && s.error === null) return;
+            const next = { key: readKey, mails: kept, status: 'ready' as const, error: null };
+            stateRef.current = next;
+            setState(next);
+            return;
+          }
+          const next = { key: readKey, mails, status: 'ready' as const, error: null };
+          stateRef.current = next;
+          setState(next);
         },
         (err: unknown) => {
           if (!alive || inflight !== ctl || ctl.signal.aborted) return;
           // Keep what was shown; report the failure.
           const error = err instanceof Error ? err.message : 'Failed to load DMs';
-          setState((s) => (s.key === readKey ? { ...s, status: 'error', error } : { key: readKey, mails: [], status: 'error', error }));
+          setState((s) => {
+            const next = s.key === readKey ? { ...s, status: 'error' as const, error } : { key: readKey, mails: [], status: 'error' as const, error };
+            stateRef.current = next;
+            return next;
+          });
         },
       );
     };

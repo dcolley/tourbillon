@@ -848,8 +848,9 @@ function threadStartMs(thread: { threadId: string; threadCreatedAt?: string }): 
 
 /**
  * @internal TEST SEAM ONLY — S302-S1 (Refs #302). Not part of the module's public surface.
- * These are the container's two live-dependency hooks: agent-chat-avatar-header.test.ts and
- * agent-chat-typing-render.test.ts swap them for stubs before rendering (the real ones need a
+ * These are the container's two live-dependency hooks: agent-chat-avatar-header.test.ts,
+ * agent-chat-typing-render.test.ts, agent-chat-composer-live.test.ts and
+ * agent-chat-keystroke-latency.test.ts swap them for stubs before rendering (the real ones need a
  * browser store / an open AG-UI run), and the container reads them AT CALL TIME while shipping
  * the real implementations, so no app-visible behaviour depends on this object. Because the seam
  * is typed from the imports above, renaming
