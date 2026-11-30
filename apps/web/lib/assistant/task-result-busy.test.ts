@@ -500,6 +500,46 @@ describe('PTTP-4: AgentChat busy row', { concurrency: 1 }, () => {
     assert.equal(document.querySelector('[data-item="busy"]')?.textContent, TASK_RESULT_BUSY_LABEL);
   });
 
+  it('BUSY-9 (B07, agent-chat.tsx:541): flipping resultBusy with otherwise identical props adds/removes exactly the busy row', { timeout: 10_000 }, async () => {
+    // Killer for "resultBusy ignored / row never unmounts": render twice with every prop
+    // referentially identical except resultBusy {label} -> null, then null -> {label}.
+    const { AgentChatView } = await import('../../components/assistant/agent-chat');
+    const probe = { transcript: () => { counts.transcript += 1; } };
+    const shared = {
+      phase: 'ready' as const,
+      setupError: null,
+      state: { ...initialAgentChatState, items: [wake('n1')] },
+      draft: '',
+      onDraftChange: () => {},
+      onSend: () => {},
+      onSteer: () => {},
+      onStop: () => {},
+      onToolDecision: () => {},
+      onDismissError: () => {},
+      renderProbe: probe,
+    };
+    const busy = { label: TASK_RESULT_BUSY_LABEL };
+    counts.transcript = 0;
+    await act(async () => {
+      root?.render(React.createElement(AgentChatView, { ...shared, resultBusy: busy }));
+    });
+    assert.equal(document.querySelectorAll('[data-item="busy"][data-busy="task-result"]').length, 1);
+    const withBusy = counts.transcript;
+    assert.ok(withBusy >= 1);
+
+    await act(async () => {
+      root?.render(React.createElement(AgentChatView, { ...shared, resultBusy: null }));
+    });
+    assert.equal(document.querySelectorAll('[data-item="busy"][data-busy="task-result"]').length, 0, 'row gone on null');
+    assert.ok(counts.transcript > withBusy, 'transcript re-rendered when the row disappeared');
+
+    await act(async () => {
+      root?.render(React.createElement(AgentChatView, { ...shared, resultBusy: busy }));
+    });
+    assert.equal(document.querySelectorAll('[data-item="busy"][data-busy="task-result"]').length, 1, 'row back on {label}');
+    assert.ok(counts.transcript > withBusy + 1, 'transcript re-rendered when the row appeared');
+  });
+
   it('BUSY-8: the busy node is the fixed label and contains no secret', { timeout: 10_000 }, async () => {
     const secret = 'sk-test-abcdefghij';
     await show([wake('n1', { text: `Background task done. Result: ${secret}` })]);

@@ -114,6 +114,27 @@ describe('#373 mergeHistory / mergeHistoryPage referential identity', () => {
     assert.equal((merged.items[1] as { detailsOpen?: boolean }).detailsOpen, true);
   });
 
+  it('a notice that differs only in resultWake/ephemeral replaces that row; the sibling keeps its identity (N18)', () => {
+    // Gate N18 (chat-state.ts chatItemEqual notice arm): dropping the resultWake or the
+    // ephemeral comparison makes the 4s poll silently KEEP the stale row object.
+    const sibling = assistant('a1', 'steady sibling');
+    const shown = notice('n1', 'Background task done.', {
+      taskId: 't1',
+      runId: 'r1',
+      resultWake: false,
+      ephemeral: false,
+    });
+    const merged = mergeHistory(state([sibling, shown]), [{ ...sibling }, { ...shown, resultWake: true }]);
+    assert.notEqual(merged.items[1], shown, 'resultWake-only change must replace the row object');
+    assert.equal((merged.items[1] as Extract<AgentChatItem, { kind: 'notice' }>).resultWake, true);
+    assert.equal(merged.items[0], sibling, 'sibling keeps its identity');
+
+    const eph = notice('n2', 'Result is on the way…', { taskId: 't2', ephemeral: false });
+    const m2 = mergeHistory(state([sibling, eph]), [{ ...sibling }, { ...eph, ephemeral: true }]);
+    assert.notEqual(m2.items[1], eph, 'ephemeral-only change must replace the row object');
+    assert.equal(m2.items[0], sibling);
+  });
+
   it('mergeHistoryPage: the second identical newest page keeps the state reference', () => {
     const older = user('o1', 'earlier');
     const page = [user('u1', 'Hi'), assistant('a1', 'Yo')];
