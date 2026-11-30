@@ -56,6 +56,7 @@ describe('#373 live AgentChat composer', () => {
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     });
     const previousFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

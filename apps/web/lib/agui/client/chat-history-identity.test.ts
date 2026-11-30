@@ -21,7 +21,7 @@ const user = (id: string, text: string, delivery: 'delivered' | 'queued' | 'fail
   delivery,
 });
 const assistant = (id: string, text: string): AgentChatItem => ({ kind: 'assistant', id, text, streaming: false });
-const notice = (id: string, text: string, extra: Partial<Extract<AgentChatItem, { kind: 'notice' }>> = {}): AgentChatItem => ({
+const notice = (id: string, text: string, extra: Partial<Extract<AgentChatItem, { kind: 'notice' }>> = {}): Extract<AgentChatItem, { kind: 'notice' }> => ({
   kind: 'notice',
   id,
   noticeKind: 'task-progress',

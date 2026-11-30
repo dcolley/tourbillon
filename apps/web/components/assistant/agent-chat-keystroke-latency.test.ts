@@ -73,6 +73,7 @@ describe('#373 keystroke latency on a 200-message thread', () => {
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     });
     mod.__test__.useChatSendKeyMode = () => ['enter_sends', () => {}];
   });

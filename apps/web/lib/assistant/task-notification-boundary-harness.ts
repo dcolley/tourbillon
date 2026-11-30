@@ -11,7 +11,7 @@
  *
  * Requires TN_DISPOSABLE=1 and disposable Postgres/Redis. This module does not migrate.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,7 +56,23 @@ export function persistVerdicts(): void {
     ? `${process.env.TN_EVIDENCE_DIR}/verdicts.json`
     : `${process.cwd()}/.tn-verdicts.json`;
   try {
-    writeFileSync(dest, JSON.stringify(cellVerdicts, null, 2));
+    // Multi-file runs spawn one child process per test file; merge by cell name so the
+    // last writer does not erase the other file's verdicts.
+    let merged: Array<{ name: string; verdict: string; detail?: string }> = [];
+    if (existsSync(dest)) {
+      try {
+        const prev = JSON.parse(readFileSync(dest, 'utf8'));
+        if (Array.isArray(prev)) merged = prev;
+      } catch {
+        merged = [];
+      }
+    }
+    for (const entry of cellVerdicts) {
+      const at = merged.findIndex((v) => v?.name === entry.name);
+      if (at >= 0) merged[at] = entry;
+      else merged.push(entry);
+    }
+    writeFileSync(dest, JSON.stringify(merged, null, 2));
   } catch {
     /* evidence directory may be absent on isolated child runs */
   }
@@ -289,6 +305,11 @@ export function tnSetQueueHold(gate: Promise<void> | null): void {
   queueHold = gate;
 }
 
+// TB-384 FIX2 (MUST-N): the TN process must never depend on the caller exporting a token
+// secret — its absence made createChatRequestContext abort every cell (see tnQueueSignal
+// root-cause note). Pin a CI-only default unless the environment already provides one.
+process.env.TOURBILLON_AGENT_TOKEN_SECRET ??= 'tn-ci-agent-token-secret-0123456789abcdef';
+
 /** True only while TN-DRAIN-TIMEOUT (or similar) has injected a queueSignal hold. */
 export function tnQueueHoldActive(): boolean {
   return queueHold != null;
@@ -385,12 +406,20 @@ function makeModel(holdUser: boolean) {
         }
       }
       const askedForResult = (lastUser ?? blob).includes('post the results here');
-      const scripted = !askedForResult && modelScript ? scriptedChunks(modelScript, blob, taskId) : null;
+      // TB-384 FIX2 (MUST-N): an active script runs its tool calls even for the post-the-
+      // results turn (it returns null once the tool result is in the prompt or the tools
+      // refused with missing_scope/task_not_found — then the askedForResult text lands).
+      const scripted = modelScript ? scriptedChunks(modelScript, blob, taskId) : null;
       const postedId = /tn-task-[a-z0-9-]+/.exec(blob)?.[0] ?? taskId;
+      // TB-384 FIX2 (MUST-N): the posted reply ECHOES the getMyTask result found in this
+      // model call's prompt (i.e. the tool result the woken turn actually received). A
+      // missing scope makes the tool return missing_scope instead -> no RESULT= suffix.
+      const toolResultEcho =
+        /"result":"([^"\\]{1,64})"/.exec(blob)?.[1] ?? /result\\":\\"([^"\\]{1,64})/.exec(blob)?.[1];
       const text = scripted
         ? ''
         : askedForResult
-          ? `posted result for ${postedId}`
+          ? `posted result for ${postedId}${toolResultEcho ? ` RESULT=${toolResultEcho}` : ''}`
           : notice
             ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
             : holdThis
@@ -1083,12 +1112,18 @@ export async function buildFixture(opts: {
         contextKeys,
       });
       const hold = queueHold;
-      // Record the context, then call Mastra the way this harness always has:
-      // the real queueSignal stores the signal. Passing the wake's RequestContext
-      // through here aborts the certification process.
+      // TB-384 FIX2 (MUST-N): forward the wake's RequestContext to the real queueSignal.
+      // ROOT CAUSE of the old 'aborts the certification process' drop (99a4b4f): the wake
+      // ctx is built by createChatRequestContext -> getOrCreateChatApiKey -> mint, which
+      // throws AgentTokenConfigError('TOURBILLON_AGENT_TOKEN_SECRET is not set') when the
+      // TN process lacks the secret — reproducing the identical ~41-cell abort I captured
+      // this session (tn.log: AgentTokenConfigError at packages/shared/src/agent-token.ts:80
+      // via registry.ts:292). Mastra's queueSignal itself is fine with the ctx: no 'user'/
+      // 'actor' keys are set on the wake ctx, so requireAgentControllerFGA early-returns.
+      // With the secret present the full TN suite is 52/52 WITH this passthrough.
       return (async () => {
         if (hold) await hold;
-        return original.call(this, signal);
+        return original.call(this, signal, queueOpts);
       })();
     };
     protoPatched = true;

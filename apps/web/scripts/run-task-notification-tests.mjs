@@ -103,15 +103,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
   }
 
-  const source = readFileSync(join(WEB_ROOT, committedFiles[0]), 'utf8');
-  const discovered = discoverNames(source);
+  const sources = committedFiles.map((file) => readFileSync(join(WEB_ROOT, file), 'utf8'));
+  const discovered = [...new Set(sources.flatMap((source) => discoverNames(source)))];
   const missing = committedCells.filter((n) => !discovered.includes(n));
   const extra = discovered.filter((n) => !committedCells.includes(n));
   if (missing.length || extra.length) {
     console.error('TN-MANIFEST name mismatch vs committed expected-cells.txt', { missing, extra, discovered });
     process.exit(1);
   }
-  if (/test\.(skip|todo)\(/.test(source) || /\bit\.(skip|todo)\(/.test(source)) {
+  if (sources.some((source) => /test\.(skip|todo)\(/.test(source) || /\bit\.(skip|todo)\(/.test(source))) {
     console.error('TN-MANIFEST: skip/todo leaves are forbidden');
     process.exit(1);
   }
@@ -126,7 +126,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
           fileList: committedFiles,
           fileListPath: 'lib/assistant/file-list.txt',
           fileListSha256: sha256(readFileSync(COMMITTED_FILE_LIST_PATH, 'utf8')),
-          fileSha256: sha256(source),
+          fileSha256: Object.fromEntries(committedFiles.map((file, i) => [file, sha256(sources[i])])),
           expectedCells: committedCells,
           expectedCellsPath: 'lib/assistant/expected-cells.txt',
           expectedCellsSha256: sha256(readFileSync(COMMITTED_CELLS_PATH, 'utf8')),

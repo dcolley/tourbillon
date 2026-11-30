@@ -1468,75 +1468,7 @@ test('TN-TB369-DONE-RESULT-VISIBLE', { timeout: 90_000 }, async (t) => {
   });
 });
 
-test('TN-TB369-WOKEN-LISTMYTASKS-SCOPE', { timeout: 90_000 }, async (t) => {
-  if (await skipIfIncompatible(t, 'TN-TB369-WOKEN-LISTMYTASKS-SCOPE')) return;
-  await tb363Cell('TN-TB369-WOKEN-LISTMYTASKS-SCOPE', async (f) => {
-    tnSetModelScript('list-and-get');
-    try {
-      await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', detail: 'RESULT-ALPHA', title: 'Ship the runbook' }));
-      await waitFor('woken context', async () => tnSignalRecords({ taskId: f.taskId }).some((row) => row.contextThreadId === f.t1), 20_000);
-      const queued = tnSignalRecords({ taskId: f.taskId }).find((row) => row.contextThreadId === f.t1);
-      assert.equal(queued?.contextThreadId, f.t1);
-      assert.equal(queued?.contextAgentId, f.agentId);
-      assert.equal(queued?.contextCompanyId, f.companyId);
-      const { createChatRequestContext } = await import('@/lib/chat');
-      const ctx = await createChatRequestContext(f.recordA as never, { threadId: f.t1 });
-      assert.deepEqual(queued?.contextKeys, [...ctx.keys()].map(String).sort());
-      const tools = await import('../../../../packages/mastra/src/tools/chat-task-tools');
-      const { setChatTaskStatus } = await import('@tourbillon/db');
-      await setChatTaskStatus(
-        { companyId: f.companyId, agentId: f.agentId },
-        { id: f.taskId, status: 'done', result: 'RESULT-ALPHA' },
-      );
-      const listed = (await tools.listMyTasksTool.execute!({ includeClosed: true }, { requestContext: ctx } as never)) as {
-        error?: string;
-        tasks?: Array<{ id: string; result?: string }>;
-      };
-      const got = (await tools.getMyTaskTool.execute!({ id: f.taskId }, { requestContext: ctx } as never)) as {
-        error?: string;
-        task?: { id: string; result?: string };
-      };
-      assert.equal(listed.error, undefined);
-      assert.equal(got.error, undefined);
-      assert.ok(listed.tasks?.some((row) => row.id === f.taskId && row.result === 'RESULT-ALPHA'));
-      assert.equal(got.task?.result, 'RESULT-ALPHA');
-      assert.equal(JSON.stringify(listed).includes('missing_scope'), false);
-      assert.equal(JSON.stringify(got).includes('missing_scope'), false);
-    } finally {
-      tnSetModelScript(null);
-    }
-  });
-});
 
-test('TN-TB369-POST-RESULTS-HERE', { timeout: 90_000 }, async (t) => {
-  if (await skipIfIncompatible(t, 'TN-TB369-POST-RESULTS-HERE')) return;
-  await tb363Cell('TN-TB369-POST-RESULTS-HERE', async (f) => {
-    const { setChatTaskStatus } = await import('@tourbillon/db');
-    await setChatTaskStatus(
-      { companyId: f.companyId, agentId: f.agentId },
-      { id: f.taskId, status: 'done', result: 'RESULT-ALPHA' },
-    );
-    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', title: 'Ship the runbook', source: 'tool' }));
-    await waitFor('tool line', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
-    const before = countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done');
-    try {
-      const chat = await import('@/lib/chat');
-      const session = await chat.getChatSession(f.controllerA as never, f.recordA as never, { threadId: f.t1 });
-      await session.sendMessage({ content: 'post the results here' });
-      await waitFor(
-        'reply posted',
-        async () => (await tb363Items(f.t1)).some((item) => (item as { kind?: string; text?: string }).kind === 'assistant' && (item as { text?: string }).text?.includes(f.taskId)),
-        20_000,
-      );
-    } finally {
-      tnSetModelScript(null);
-    }
-    const assistants = (await tb363Items(f.t1)).filter((item) => (item as { kind?: string }).kind === 'assistant');
-    assert.equal(assistants.length, 1);
-    assert.match((assistants[0] as { text?: string }).text ?? '', new RegExp(f.taskId));
-    assert.equal(countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done'), before);
-  });
-});
 
 test('TN-TB369-N3-RESULT-KEPT', { timeout: 90_000 }, async (t) => {
   if (await skipIfIncompatible(t, 'TN-TB369-N3-RESULT-KEPT')) return;
@@ -1680,3 +1612,4 @@ test('TN-TEARDOWN'
     await admin.quit();
   }
 });
+
