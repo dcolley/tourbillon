@@ -348,6 +348,13 @@ describe("TB-364 history-layer redaction (gate MUST-3/MUST-5)", () => {
     assert.ok(!n[0]!.text!.includes(SK_HIST_BODY), "M70: secret survives at the HISTORY layer; item.text=" + n[0]!.text);
     assert.ok(!/sk-[A-Za-z0-9]/.test(n[0]!.text!), "M70: sk- shape in item.text; got " + n[0]!.text);
     assert.ok(!/Tell the human/i.test(n[0]!.text!), "M70: model directive survives item.text; got " + n[0]!.text);
+    // TB-364 contract M71 (rev4 §5 line 354): the failed-notice item.technical is built at
+    // thread-history.ts:421 via redactErrorText(stripNoticeDirectives(...)). The view re-redacts
+    // on render (A42/M64 site), so only a CONSTRUCTED-item assertion kills the M71 mutant.
+    assert.equal(typeof n[0]!.technical, "string", "failed notice carries item.technical");
+    assert.ok(!n[0]!.technical!.includes(SK_HIST_BODY), "M71: raw secret survives at the HISTORY technical layer; got " + n[0]!.technical);
+    assert.ok(!/sk-[A-Za-z0-9]/.test(n[0]!.technical!), "M71: sk- shape in constructed item.technical; got " + n[0]!.technical);
+    assert.ok(!/Tell the human/i.test(n[0]!.technical!), "M71: model directive survives item.technical; got " + n[0]!.technical);
     assert.ok(/FAILED/i.test(n[0]!.text!), "the human-facing failure line still survives (M11)");
   });
 });
