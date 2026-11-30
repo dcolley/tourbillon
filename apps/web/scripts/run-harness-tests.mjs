@@ -72,6 +72,9 @@ export const HARNESS_TEST_FILES = [
   // PTTP-4 (#369): result persisted, redacted wake payload + threadId, busy row.
   'lib/assistant/task-result-wake.test.ts',
   'lib/assistant/task-result-busy.test.ts',
+  // PTTP-4 (#369): notice result DOM, and the production wake context key set.
+  'components/assistant/agent-chat-notice-result-render.test.ts',
+  'lib/assistant/task-progress-bridge-tb369.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';

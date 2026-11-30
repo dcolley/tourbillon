@@ -124,7 +124,16 @@ let bridgeMod: BridgeMod | null = null;
 let chatMod: ChatMod | null = null;
 let admin: Redis | null = null;
 let protoPatched = false;
-const signalLog: Array<{ threadId: string; taskId: string | null; stage: string | null; tagName: string | null; at: string }> = [];
+const signalLog: Array<{
+  threadId: string;
+  taskId: string | null;
+  stage: string | null;
+  tagName: string | null;
+  at: string;
+  contextThreadId?: string | null;
+  contextKeys?: string[] | null;
+  requestContext?: { get?: (key: string) => unknown; keys?: () => Iterable<string> };
+}> = [];
 let queueHold: Promise<void> | null = null;
 
 export async function probeCapabilities(): Promise<CapabilityReport> {
@@ -306,6 +315,34 @@ function lastUserRoleText(prompt: unknown): string | null {
   return null;
 }
 
+/** PTTP-4: script the fake model to emit a tool call, then answer from the tool result. */
+let modelScript: 'list-and-get' | 'get-one' | null = null;
+export function tnSetModelScript(script: 'list-and-get' | 'get-one' | null): void {
+  modelScript = script;
+}
+
+function scriptedChunks(script: 'list-and-get' | 'get-one', blob: string, taskId: string): Array<Record<string, unknown>> | null {
+  const oks = blob.split('"ok":true').length - 1;
+  if (script === 'get-one') {
+    if (oks >= 1) return null;
+    return toolChunks('getMyTask', { id: taskId });
+  }
+  if (oks <= 0) return toolChunks('listMyTasks', {});
+  if (oks === 1) return toolChunks('getMyTask', { id: taskId });
+  return null;
+}
+
+function toolChunks(toolName: string, args: unknown): Array<Record<string, unknown>> {
+  const toolCallId = `tn-${toolName}`;
+  const input = JSON.stringify(args);
+  return [
+    { type: 'tool-input-start', id: toolCallId, toolName },
+    { type: 'tool-input-delta', id: toolCallId, delta: input },
+    { type: 'tool-input-end', id: toolCallId },
+    { type: 'tool-call', toolCallId, toolName, input },
+  ];
+}
+
 function makeModel(holdUser: boolean) {
   let entries = 0;
   let gateOpen = !holdUser;
@@ -344,23 +381,35 @@ function makeModel(holdUser: boolean) {
           });
         }
       }
-      const text = notice
-        ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
-        : holdThis
-          ? HELD_MARKER
-          : blob.includes('TN-BYSTANDER')
-            ? BYSTANDER_MARKER
-            : USER_MARKER;
+      const scripted = modelScript ? scriptedChunks(modelScript, blob, taskId) : null;
+      const text = scripted
+        ? ''
+        : notice
+          ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
+          : holdThis
+            ? HELD_MARKER
+            : blob.includes('TN-BYSTANDER')
+              ? BYSTANDER_MARKER
+              : modelScript && blob.includes(taskId)
+                ? `posted result for ${taskId}`
+                : USER_MARKER;
       const id = 'tn-stream';
-      return {
-        stream: simulateReadableStream({
-          chunks: [
+      const chunks = scripted
+        ? [
+            { type: 'stream-start', warnings: [] },
+            ...scripted,
+            { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]
+        : [
             { type: 'stream-start', warnings: [] },
             { type: 'text-start', id },
             { type: 'text-delta', id, delta: text },
             { type: 'text-end', id },
             { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
-          ],
+          ];
+      return {
+        stream: simulateReadableStream({
+          chunks,
           chunkDelayInMs: 0,
         }),
         rawCall: { rawPrompt: null, rawSettings: {} },
@@ -743,7 +792,10 @@ export async function publishProgress(event: Record<string, unknown>): Promise<v
   tnTrace('publishProgress:emitted');
 }
 
-export async function invokeDefaultPoller(event: Record<string, unknown>): Promise<{ runId?: string; polled: number; started: number }> {
+export async function invokeDefaultPoller(
+  event: Record<string, unknown>,
+  opts?: { outputText?: string; realPersist?: boolean },
+): Promise<{ runId?: string; polled: number; started: number }> {
   const href = new URL('../../../../packages/scheduler/src/task-runner.ts', import.meta.url).href;
   const importer = new Function('specifier', 'return import(specifier)') as (s: string) => Promise<Record<string, unknown>>;
   const mod = await importer(href);
@@ -786,14 +838,22 @@ export async function invokeDefaultPoller(event: Record<string, unknown>): Promi
       },
     ],
     countActiveRuns: async () => ({ total: 0, task: 0 }),
-    claim: async (claimedTaskId: string, runId: string) => {
-      claimOutcomeLog.push({ key: claimedTaskId, outcome: true, detail: `poller:${runId}`, at: new Date().toISOString() });
-      return true;
-    },
-    startWake: async (job: { runId?: string }) => ({ runId: job.runId ?? 'tn-poller-run', status: 'succeeded' }),
-    settle: async () => undefined,
+    ...(opts?.realPersist
+      ? {}
+      : {
+          claim: async (claimedTaskId: string, runId: string) => {
+            claimOutcomeLog.push({ key: claimedTaskId, outcome: true, detail: `poller:${runId}`, at: new Date().toISOString() });
+            return true;
+          },
+          settle: async () => undefined,
+          readTaskState: async () => ({ status: 'done', notes: null }),
+        }),
+    startWake: async (job: { runId?: string }) => ({
+      runId: job.runId ?? 'tn-poller-run',
+      status: 'succeeded' as const,
+      ...(opts?.outputText ? { outputText: opts.outputText } : {}),
+    }),
     logActivity: async () => undefined,
-    readTaskState: async () => ({ status: 'done', notes: null }),
   };
   const summary = (await (ns.pollTaskRunner as (d: unknown, o?: unknown) => Promise<{
     polled: number;
@@ -977,19 +1037,27 @@ export async function buildFixture(opts: {
     const proto = Object.getPrototypeOf(userSession);
     const original = proto.queueSignal;
     if (typeof original !== 'function') throw new Error('TN harness: Session.prototype.queueSignal missing');
-    proto.queueSignal = function tnQueueSignal(this: { thread?: { getId?: () => string } }, signal: Record<string, unknown>) {
+    proto.queueSignal = function tnQueueSignal(
+      this: { thread?: { getId?: () => string } },
+      signal: Record<string, unknown>,
+      queueOpts?: { requestContext?: { get?: (key: string) => unknown; keys?: () => Iterable<string> } },
+    ) {
       const attrs = (signal.attributes ?? {}) as Record<string, unknown>;
+      const ctx = queueOpts?.requestContext;
       signalLog.push({
         threadId: this?.thread?.getId?.() ?? 'unknown',
         taskId: typeof attrs.taskId === 'string' ? attrs.taskId : null,
         stage: typeof attrs.stage === 'string' ? attrs.stage : null,
         tagName: typeof signal.tagName === 'string' ? signal.tagName : null,
         at: new Date().toISOString(),
+        contextThreadId: typeof ctx?.get === 'function' ? (ctx.get('threadId') as string | undefined) ?? null : null,
+        contextKeys: typeof ctx?.keys === 'function' ? [...ctx.keys()].sort() : null,
+        requestContext: ctx,
       });
       const hold = queueHold;
       return (async () => {
         if (hold) await hold;
-        return original.call(this, signal);
+        return original.call(this, signal, queueOpts);
       })();
     };
     protoPatched = true;

@@ -24,10 +24,28 @@ export const MASTRA_ROOT = fileURLToPath(new URL('..', import.meta.url));
 /**
  * The whole TB-363 mastra CI suite, explicitly. Adding a file? Also update the pinned list in
  * packages/scheduler/src/ci-coverage-s316-s4-s328-s4.test.ts.
+ *
+ * PTTP-4 TN cells (task-notification job, expected-cells.txt): TN-TB369-DONE-RESULT-VISIBLE,
+ * TN-TB369-WOKEN-LISTMYTASKS-SCOPE, TN-TB369-POST-RESULTS-HERE, TN-TB369-N3-RESULT-KEPT,
+ * TN-TB369-FAILED-FRIENDLY, TN-TB369-CANCEL-SILENT, TN-TB369-RELOAD-PERSIST, TN-TB369-XTENANT-DENIED.
  */
+export const TB369_TN_CELLS = [
+  'TN-TB369-DONE-RESULT-VISIBLE',
+  'TN-TB369-WOKEN-LISTMYTASKS-SCOPE',
+  'TN-TB369-POST-RESULTS-HERE',
+  'TN-TB369-N3-RESULT-KEPT',
+  'TN-TB369-FAILED-FRIENDLY',
+  'TN-TB369-CANCEL-SILENT',
+  'TN-TB369-RELOAD-PERSIST',
+  'TN-TB369-XTENANT-DENIED',
+];
+
 export const TB363_TEST_FILES = [
   'src/concierge-signal-tb363.test.ts', // A2 payload (ask + reply-here), 300-char clamp, publisher once
   'src/tools/chat-task-tools-tb363.test.ts', // A11a tool-path emit + exactly-once, S2 silent publisher, S3 warn, A10-R3
+  // PTTP-4 (#369): done-result payload and getMyTask / completeMyTask result.
+  'src/concierge-signal-tb369.test.ts',
+  'src/tools/chat-task-tools-tb369.test.ts',
   // TB-HOTFIX-REDACT: notice payload redaction + directive hiding (M1-M4, M9, M11, M14 kills).
   'src/concierge-signal-tbhotfix-redact.test.ts',
 ];

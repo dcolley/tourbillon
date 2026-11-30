@@ -281,6 +281,20 @@ export async function taskWakeRequestContext(agent: Agent, threadId: string) {
 }
 
 /**
+ * The function `realDeliver` passes as `requestContextFor`. Tests call this,
+ * not a source regex, so a hard-coded thread id or a dropped argument fails.
+ */
+function identityContext<T>(ctx: T): T {
+  return ctx;
+}
+
+export function productionRequestContextFor(agent: Agent | TaskProgressAgentRecord, threadId: string) {
+  return identityContext(
+    taskWakeRequestContext(agent as ChatAgentSeam as Agent, threadId),
+  );
+}
+
+/**
  * Deterministic session-id scope for the ORIGIN-BOUND delivery session of one free-chat
  * agent. The user's live session stays at `chatSessionId(resourceId, scope)` untouched; the
  * notice is queued through a DISTINCT real session `${scope}::origin:${threadId}` created by
@@ -433,8 +447,7 @@ export const realDeliver = createDeliver({
   // TB-363 (MUST-4): persist-without-wake path — the chat Agent through the same barrel seam.
   getChatAgent: async (agent) =>
     (await import('@/lib/chat')).getOrCreateChatAgent(agent as ChatAgentSeam as Agent),
-  requestContextFor: (agent, threadId) =>
-    taskWakeRequestContext(agent as ChatAgentSeam as Agent, threadId),
+  requestContextFor: (agent, threadId) => productionRequestContextFor(agent, threadId),
 });
 
 // ─── redis single-consumer claim (S2) ──────────────────────────────────────────────────────

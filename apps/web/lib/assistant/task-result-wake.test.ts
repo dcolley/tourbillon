@@ -5,13 +5,13 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import type { Agent } from '@tourbillon/db';
 import { chatTaskFinishUpdate } from '@tourbillon/db';
 import { queueConciergeSignal, taskProgressSignalPayload } from '@tourbillon/mastra/concierge-signal';
 import { createChatRequestContext } from '../chat/registry';
 import {
   createDeliver,
+  productionRequestContextFor,
   taskWakeRequestContext,
   type DeliverDeps,
   type DeliverSession,
@@ -107,7 +107,7 @@ test('PTTP-4: a done settle writes result; a retry or a result-less done does no
   assert.equal(done.status, 'done');
   assert.equal(done.completedAt, now);
   const retry = chatTaskFinishUpdate({ existingNotes: null, status: 'pending', result: 'the summary', now });
-  assert.equal('result' in retry, false);
+  assert.equal(retry.result, null);
   const bare = chatTaskFinishUpdate({ existingNotes: null, status: 'done', now });
   assert.equal('result' in bare, false);
 });
@@ -158,21 +158,36 @@ test('PTTP-4: the live-session wake path queues the redacted result with a non-n
   assert.equal(h.created.length, 0);
 });
 
-test('PTTP-4: production deliver builds the wake context from the thread id', () => {
-  const src = readFileSync(new URL('./task-progress-bridge.ts', import.meta.url), 'utf8');
-  assert.match(
-    src,
-    /requestContextFor:\s*\(agent, threadId\) =>\s*taskWakeRequestContext\(/,
-  );
+function contextKeys(ctx: { keys?: () => Iterable<string> }): string[] {
+  return [...(ctx.keys?.() ?? [])].sort();
+}
+
+test('PTTP-4: production deliver builds a fresh context per origin thread', async () => {
+  const agent = CHAT_AGENT as unknown as Agent;
+  const originA = await productionRequestContextFor(agent, 'origin-a');
+  const originB = await productionRequestContextFor(agent, 'origin-b');
+  const normal = createChatRequestContext(agent, { threadId: 'origin-a' });
+  assert.equal(originA.get('threadId'), 'origin-a');
+  assert.equal(originB.get('threadId'), 'origin-b');
+  assert.equal(originA.get('companyId'), agent.companyId);
+  assert.equal(originA.get('agentId'), agent.id);
+  assert.notEqual(originA, originB);
+  assert.deepEqual(contextKeys(originA), contextKeys(originB));
+  assert.deepEqual(contextKeys(originA), contextKeys(normal));
+  const viaWake = await taskWakeRequestContext(agent, 'origin-b');
+  assert.equal(viaWake.get('threadId'), 'origin-b');
+  assert.deepEqual(contextKeys(viaWake), contextKeys(normal));
 });
 
 test('PTTP-4: the origin-session wake path queues the redacted result with a non-null threadId', async () => {
   const h = harness(null);
   const payload = taskProgressSignalPayload(doneEvent);
   assert.equal(await h.deliver(AGENT, 'thread-9', payload, true), true);
-  assert.equal(h.created.length, 1);
+  assert.equal(await h.deliver(AGENT, 'origin-b', payload, true), true);
+  assert.equal(h.created.length, 2);
   const call = h.created[0]?.calls[0];
   assert.equal(call?.threadId, 'thread-9');
+  assert.equal(h.created[1]?.calls[0]?.threadId, 'origin-b');
   assert.match(call?.contents ?? '', /Result:/);
   assert.equal((call?.contents ?? '').includes(SECRET), false);
 });
