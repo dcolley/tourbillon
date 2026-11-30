@@ -296,3 +296,28 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assert.ok(body.includes('Credential was'), 'the honest sentence around the secret survives');
   });
 });
+/* TB-370-FIX3 (gate d893892 MUST-4 / M73): single-redactor SOURCE PIN. The web module must
+ * stay the pure re-export of the shared redactor — a second local body (rule regexes /
+ * replacement logic) is the M73 regression that needs a CI-run kill. Comment lines are
+ * dropped first so the pin reads CODE, not prose.
+ */
+import { readFileSync } from "node:fs";
+
+describe("M73 (gate MUST-4): apps/web/lib/agui/redact-error.ts is only the shared re-export", () => {
+  it("web redact-error.ts carries no RegExp, no rule body, no replacement logic", () => {
+    const src = readFileSync(new URL("../../lib/agui/redact-error.ts", import.meta.url), "utf8");
+    const code = src
+      .split(String.fromCharCode(10))
+      .filter((line) => {
+        const t = line.trim();
+        return !(t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || t.startsWith("*/"));
+      })
+      .join(String.fromCharCode(10))
+      .trim();
+    assert.ok(code.startsWith("export {"), "expected a pure export block; got: " + code);
+    assert.ok(code.includes("@tourbillon/shared/redact-error"), "must re-export the shared module");
+    for (const forbidden of ["RegExp", "replace(", "function", "=>", "split("]) {
+      assert.ok(!code.includes(forbidden), "web redactor must carry no rule code: " + forbidden + " found");
+    }
+  });
+});
