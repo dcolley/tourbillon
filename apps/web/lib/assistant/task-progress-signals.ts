@@ -312,7 +312,12 @@ export async function handleTaskProgressEvent<A extends TaskProgressAgentRecord>
 export async function queueTaskProgressSignal(
   session: Parameters<typeof queueConciergeSignal>[0],
   payload: TaskProgressSignalPayload,
+  requestContext?: unknown,
 ): Promise<string> {
-  const { signalId } = await queueConciergeSignal(session, payload);
+  const { signalId } = await queueConciergeSignal(
+    session,
+    payload,
+    requestContext !== undefined ? { requestContext } : undefined,
+  );
   return signalId;
 }

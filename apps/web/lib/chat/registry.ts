@@ -328,7 +328,7 @@ export async function getChatSession(
   const resourceId =
     opts?.resourceId ??
     chatResourceId(agentRecord.companyId, chatContextFromTags(opts?.tags));
-  const requestContext = createChatRequestContext(agentRecord);
+  const requestContext = createChatRequestContext(agentRecord, { threadId: opts?.threadId });
   const session = await controller.createSession({
     resourceId,
     id: chatSessionId(resourceId, opts?.scope),

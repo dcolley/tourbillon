@@ -119,8 +119,16 @@ export interface TaskRunnerDeps {
   claim(taskId: string, runId: string, maxAttempts: number): Promise<boolean>;
   /** Fire one Run Task wake; resolves when the run fully finishes. */
   startWake(job: HeartbeatJobData): Promise<WakeResult>;
-  /** Settle the chat_tasks row after the run (only touches in_progress rows). */
-  settle(taskId: string, status: 'pending' | 'waiting_on_user' | 'done', note?: string): Promise<void>;
+  /**
+   * Settle the chat_tasks row after the run (only touches in_progress rows).
+   * `result` is the run's final output (PTTP-4) and is stored only when status is `done`.
+   */
+  settle(
+    taskId: string,
+    status: 'pending' | 'waiting_on_user' | 'done',
+    note?: string,
+    result?: string | null,
+  ): Promise<void>;
   /**
    * TASK-AUDIT (#258): lifecycle audit row for `activity_log` (entity_type 'chat_task').
    * Optional so existing fakes still satisfy the interface; the production wiring writes through
@@ -141,7 +149,7 @@ export interface TaskRunnerDeps {
     companyId: string,
     agentId: string,
     taskId: string,
-  ) => Promise<{ status: string; notes: string | null } | null>;
+  ) => Promise<{ status: string; notes: string | null; result?: string | null } | null>;
   /**
    * S199a: warn/error are optional so existing info-only loggers still satisfy the interface,
    * but the poll-failure path PREFERS them (greppable by level) and only falls back to info.
@@ -189,7 +197,9 @@ export async function taskRunSettleProgressEvent(opts: {
     companyId: string,
     agentId: string,
     taskId: string,
-  ) => Promise<{ status: string; notes: string | null } | null>;
+  ) => Promise<{ status: string; notes: string | null; result?: string | null } | null>;
+  /** PTTP-4: the wake's final output, used when the stored row does not already carry `result`. */
+  resultText?: string | null;
 }): Promise<ChatTaskProgressEvent> {
   const base = {
     companyId: opts.companyId,
@@ -198,7 +208,7 @@ export async function taskRunSettleProgressEvent(opts: {
     runId: opts.runId,
     title: opts.title,
   };
-  let stored: { status: string; notes: string | null } | null = null;
+  let stored: { status: string; notes: string | null; result?: string | null } | null = null;
   if (opts.readTaskState) {
     try {
       stored = await opts.readTaskState(opts.companyId, opts.agentId, opts.chatTaskId);
@@ -217,7 +227,15 @@ export async function taskRunSettleProgressEvent(opts: {
       detail: (failure ?? opts.errorText ?? 'Run Task parked by the runner').slice(0, 300),
     };
   }
-  if (stored?.status === 'done') return { ...base, stage: 'done', status: opts.wakeStatus };
+  if (stored?.status === 'done') {
+    const result = (stored.result ?? opts.resultText)?.trim();
+    return {
+      ...base,
+      stage: 'done',
+      status: opts.wakeStatus,
+      ...(result ? { detail: result } : {}),
+    };
+  }
   if (stored?.status === 'pending') {
     return {
       ...base,
@@ -227,10 +245,13 @@ export async function taskRunSettleProgressEvent(opts: {
     };
   }
   // No read (or an unexpected row state): the historic settle mapping.
+  // A successful settle still carries the wake's final output so the concierge can report it.
+  const doneResult = opts.settle === 'done' ? opts.resultText?.trim() : undefined;
   return {
     ...base,
     stage: opts.settle === 'done' ? 'done' : 'needs_review',
     status: opts.wakeStatus,
+    ...(doneResult ? { detail: doneResult } : {}),
     ...(opts.settle !== 'done' && opts.errorText ? { detail: opts.errorText.slice(0, 300) } : {}),
   };
 }
@@ -673,6 +694,7 @@ export async function pollTaskRunner(
             ? { runId, status: 'failed', errorText: wakeSettleGuardErrorText(guardSec) }
             : outcome;
         const settle = taskRunSettleStatus(result, task.attempts + 1, maxAttempts);
+        const resultText = settle === 'done' ? result.outputText?.trim() || undefined : undefined;
         // #340 honesty: a terminal park is a runner FAILURE — the notes line carries the
         // `failure:` prefix so the concierge/UI never presents it as "the task needs your
         // input" (the ask line is the ONLY way a genuine user wait enters). Retry re-queues
@@ -683,7 +705,7 @@ export async function pollTaskRunner(
                 result.errorText ? `: ${result.errorText.slice(0, 300)}` : ''
               }) — not a user-input ask.`
             : result.errorText;
-        await deps.settle(task.taskId, settle, settleNote);
+        await deps.settle(task.taskId, settle, settleNote, resultText);
         // TASK-AUDIT (#258): settle audit — done / error (retry re-queue) / parked, with the
         // run link and failure text when the run carried one.
         await logRunnerActivity(deps, {
@@ -712,6 +734,7 @@ export async function pollTaskRunner(
             settle,
             wakeStatus: result.status,
             errorText: result.errorText,
+            resultText,
             readTaskState: deps.readTaskState,
           }),
         );
@@ -792,8 +815,8 @@ export function createDefaultTaskRunnerDeps(
     // Dynamic imports keep the pure queue logic importable (and unit-testable) without an
     // eager ioredis client / full Mastra stack at module load.
     startWake: options.startWake ?? ((job) => import('./wake-runner').then((m) => m.startTaskWake(job))),
-    settle: (taskId, status, note) =>
-      finishChatTaskRun(database, { taskId, status, note }).then(() => undefined),
+    settle: (taskId, status, note, result) =>
+      finishChatTaskRun(database, { taskId, status, note, result }).then(() => undefined),
     // TASK-AUDIT (#258): lifecycle rows for the Activity "Tasks" filter. One row per
     // transition (queued / started / done / error / parked); the actor is the system writer
     // ('task-runner') and the owning agent + run ride in details for the view's links.
@@ -842,7 +865,7 @@ export function createDefaultTaskRunnerDeps(
     // (the settle CAS skipped them) instead of claiming "done".
     readTaskState: async (companyId, agentId, taskId) => {
       const row = await getChatTask({ companyId, agentId }, { id: taskId }, database);
-      return row ? { status: row.status, notes: row.notes } : null;
+      return row ? { status: row.status, notes: row.notes, result: row.result } : null;
     },
   };
 }

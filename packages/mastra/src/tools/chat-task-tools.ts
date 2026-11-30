@@ -114,6 +114,8 @@ function row(task: ChatTask) {
     status: task.status,
     title: task.title,
     ...(task.notes ? { notes: task.notes } : {}),
+    // PTTP-4 (#369): the stored final output, so a woken turn can read what finished.
+    ...(task.result ? { result: task.result } : {}),
     // #340: the structured signals the concierge needs verbatim — `ask` = what the human must
     // supply; `failure` = an honest runner-failure park (present it as a FAILURE, never as a
     // question to the human).
@@ -649,7 +651,7 @@ export const completeMyTaskTool = createTool({
     const previous = await getChatTask(scope, { id: inputData.id }, toolDb());
     const updated = await setChatTaskStatus(
       scope,
-      { id: inputData.id, status: 'done', note: inputData.note },
+      { id: inputData.id, status: 'done', note: inputData.note, result: inputData.note },
       toolDb(),
     );
     if (!updated) return notFound(inputData.id);

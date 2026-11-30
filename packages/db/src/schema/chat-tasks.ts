@@ -45,6 +45,11 @@ export const chatTasks = pgTable(
       .references(() => agents.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
     notes: text('notes'),
+    /**
+     * PTTP-4 (#369): the task's final output, written when a Run Task (or completeMyTask)
+     * finishes successfully. Nullable — existing rows stay null; there is no backfill.
+     */
+    result: text('result'),
     status: text('status').$type<ChatTaskStatus>().notNull().default('pending'),
     /** Manual ordering within one agent's list (lower = earlier). */
     position: integer('position').notNull().default(0),

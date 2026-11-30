@@ -69,6 +69,9 @@ export const HARNESS_TEST_FILES = [
   'components/assistant/agent-chat-composer-live.test.ts',
   'components/assistant/agent-dms-hook-identity.test.ts',
   'components/assistant/agent-chat-keystroke-latency.test.ts',
+  // PTTP-4 (#369): result persisted, redacted wake payload + threadId, busy row.
+  'lib/assistant/task-result-wake.test.ts',
+  'lib/assistant/task-result-busy.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';

@@ -185,6 +185,9 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         'components/assistant/agent-chat-composer-live.test.ts',
         'components/assistant/agent-dms-hook-identity.test.ts',
         'components/assistant/agent-chat-keystroke-latency.test.ts',
+        // PTTP-4 (#369): result persisted, redacted wake payload + threadId, busy row.
+        'lib/assistant/task-result-wake.test.ts',
+        'lib/assistant/task-result-busy.test.ts',
       ]].sort(),
       'web harness suite is exactly these files — add/remove deliberately, in both places',
     );

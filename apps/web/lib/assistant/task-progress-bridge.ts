@@ -260,6 +260,24 @@ export interface DeliverDeps {
    * wakes instead — a second reply is the bug this closes).
    */
   getChatAgent?(agent: TaskProgressAgentRecord): Promise<PersistSignalAgent | null>;
+  /**
+   * PTTP-4 (#369): request context for a waking queueSignal. Production uses
+   * `taskWakeRequestContext` so the turn's threadId is set. Fakes omit it.
+   */
+  requestContextFor?(
+    agent: TaskProgressAgentRecord,
+    threadId: string,
+  ): Promise<unknown> | unknown;
+}
+
+/**
+ * PTTP-4 (#369): the chat request context a task-completion wake must carry.
+ * `createChatRequestContext(agent, { threadId })` is what keeps threadId non-null
+ * on both queue paths (the live session and the origin-bound session).
+ */
+export async function taskWakeRequestContext(agent: Agent, threadId: string) {
+  const { createChatRequestContext } = await import('@/lib/chat');
+  return createChatRequestContext(agent, { threadId });
 }
 
 /**
@@ -329,10 +347,13 @@ export function createDeliver(deps: DeliverDeps) {
     }
     const scope = aguiSessionScope(agent);
     const controller = await deps.getOrCreateChatController(agent);
+    // Both wake paths (live session queueConciergeSignal, origin session queueSignal)
+    // get the same request context so threadId is not null on the woken turn.
+    const requestContext = await deps.requestContextFor?.(agent, threadId);
     const userSession = await controller.getSessionByResource(resourceId, scope);
     if (userSession && userSession.thread.getId() === threadId) {
       // Same-thread fast path: one shared queue with the human's queued follow-ups.
-      await queueTaskProgressSignal(userSession, payload);
+      await queueTaskProgressSignal(userSession, payload, requestContext);
       return true;
     }
     // Origin-bound distinct session (never touch the user session's thread, idle or busy).
@@ -342,7 +363,7 @@ export function createDeliver(deps: DeliverDeps) {
       threadId,
     });
     if (!originSession) return false;
-    await queueTaskProgressSignal(originSession, payload);
+    await queueTaskProgressSignal(originSession, payload, requestContext);
     return true;
   };
 }
@@ -412,6 +433,8 @@ export const realDeliver = createDeliver({
   // TB-363 (MUST-4): persist-without-wake path — the chat Agent through the same barrel seam.
   getChatAgent: async (agent) =>
     (await import('@/lib/chat')).getOrCreateChatAgent(agent as ChatAgentSeam as Agent),
+  requestContextFor: (agent, threadId) =>
+    taskWakeRequestContext(agent as ChatAgentSeam as Agent, threadId),
 });
 
 // ─── redis single-consumer claim (S2) ──────────────────────────────────────────────────────

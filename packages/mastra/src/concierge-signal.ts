@@ -236,9 +236,17 @@ function toMastraSignal(input: ConciergeSignalInput, id: string) {
 export async function queueConciergeSignal(
   session: QueueSignalSession,
   input: ConciergeSignalInput,
+  opts?: { requestContext?: unknown },
 ): Promise<{ signalId: string }> {
   const id = input.id ?? `sig-${randomId()}`;
-  await session.queueSignal(toMastraSignal(input, id));
+  const signal = toMastraSignal(input, id);
+  // PTTP-4 (#369): the woken turn must see the chat request context (threadId included).
+  // Mastra Session.queueSignal reads this option bag; omitting it leaves threadId null.
+  if (opts?.requestContext != null) {
+    await session.queueSignal(signal, { requestContext: opts.requestContext });
+  } else {
+    await session.queueSignal(signal);
+  }
   return { signalId: id };
 }
 
@@ -337,7 +345,11 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       contents = `Background task started: "${title}". Progress updates will follow.`;
       break;
     case 'done':
-      contents = `Background task done: "${title}".`;
+      // PTTP-4 (#369): detail is the task's final output (already redacted above) so the
+      // woken turn can report what finished. Title-only when the run stored no result.
+      contents = detail
+        ? `Background task done: "${title}". Result: ${detail}`
+        : `Background task done: "${title}".`;
       break;
     case 'needs_review':
       contents =
