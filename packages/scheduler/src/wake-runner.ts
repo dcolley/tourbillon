@@ -85,6 +85,24 @@ export class TruncatedGenerationError extends Error {
 
 export type WakeRequest = HeartbeatJobData;
 
+/** Harness Run Task success. The spread is the M10 capture; wake-runner-369 calls this. */
+export function harnessWakeSuccess(runId: string, harnessResult: { outputText?: string }): WakeResult {
+  return {
+    runId,
+    status: 'succeeded',
+            ...(harnessResult.outputText ? { outputText: harnessResult.outputText } : {}),
+  };
+}
+
+/** Durable Run Task success. The spread is the M10 capture; wake-runner-369 calls this. */
+export function durableWakeSuccess(runId: string, durable: { outputText?: string }): WakeResult {
+  return {
+    runId,
+    status: 'succeeded',
+          ...(durable.outputText ? { outputText: durable.outputText } : {}),
+  };
+}
+
 export interface WakeResult {
   runId: string;
   status: 'succeeded' | 'failed' | 'skipped';
@@ -889,11 +907,7 @@ async function runWake(
             finishReason: harnessResult.finishReason,
             traceId: harnessResult.traceId,
           });
-          return {
-            runId,
-            status: 'succeeded',
-            ...(harnessResult.outputText ? { outputText: harnessResult.outputText } : {}),
-          };
+          return harnessWakeSuccess(runId, harnessResult);
         }
 
         const durable = await runDurableAgentWake({
@@ -910,11 +924,7 @@ async function runWake(
           companyId,
           generationOptions,
         });
-        return {
-          runId,
-          status: 'succeeded',
-          ...(durable.outputText ? { outputText: durable.outputText } : {}),
-        };
+        return durableWakeSuccess(runId, durable);
       } catch (err) {
         const errorText = resolveHeartbeatFailureError(
           err,

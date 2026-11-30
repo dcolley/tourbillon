@@ -27,6 +27,19 @@ import {
 import { driveSessionHeadless } from '../harness-session-drive';
 import { assistantTextFromControllerEvent } from '../task-result-text';
 
+/**
+ * PTTP-4: keep the latest assistant text from a harness controller event.
+ * `runWithHarness` calls this on every event; wake-runner-369 calls it directly (P25).
+ */
+export function rememberHarnessAssistantText(
+  text: string | undefined,
+  current: string | undefined,
+): string | undefined {
+  let assistantOutput = current;
+    if (text) assistantOutput = text;
+  return assistantOutput;
+}
+
 export interface HarnessRunContext {
   wake: HeartbeatJobData;
   /** Message built at run start by wake-runner (WC1–6); rebuilt from `wake` when absent. */
@@ -150,8 +163,7 @@ export async function runWithHarness(
   let harnessRunIdWritten = false;
   let assistantOutput: string | undefined;
   const onEvent = (event: AgentControllerEvent) => {
-    const text = assistantTextFromControllerEvent(event);
-    if (text) assistantOutput = text;
+    assistantOutput = rememberHarnessAssistantText(assistantTextFromControllerEvent(event), assistantOutput);
     const currentRunId = session.getCurrentRunId();
     if (currentRunId && !harnessRunIdWritten) {
       harnessRunIdWritten = true;
