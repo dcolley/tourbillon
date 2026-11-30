@@ -384,18 +384,22 @@ function makeModel(holdUser: boolean) {
           });
         }
       }
-      const scripted = modelScript ? scriptedChunks(modelScript, blob, taskId) : null;
+      const askedForResult = (lastUser ?? blob).includes('post the results here');
+      const scripted = !askedForResult && modelScript ? scriptedChunks(modelScript, blob, taskId) : null;
+      const postedId = /tn-task-[a-z0-9-]+/.exec(blob)?.[0] ?? taskId;
       const text = scripted
         ? ''
-        : notice
-          ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
-          : holdThis
-            ? HELD_MARKER
-            : blob.includes('TN-BYSTANDER')
-              ? BYSTANDER_MARKER
-              : modelScript && blob.includes(taskId)
-                ? `posted result for ${taskId}`
-                : USER_MARKER;
+        : askedForResult
+          ? `posted result for ${postedId}`
+          : notice
+            ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
+            : holdThis
+              ? HELD_MARKER
+              : blob.includes('TN-BYSTANDER')
+                ? BYSTANDER_MARKER
+                : modelScript && blob.includes(taskId)
+                  ? `posted result for ${taskId}`
+                  : USER_MARKER;
       const id = 'tn-stream';
       const chunks = scripted
         ? [

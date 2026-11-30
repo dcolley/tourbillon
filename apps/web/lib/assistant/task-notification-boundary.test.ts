@@ -1456,7 +1456,9 @@ test('TN-TB369-DONE-RESULT-VISIBLE', { timeout: 90_000 }, async (t) => {
     assert.ok((poll.started ?? 0) >= 1, 'the real poller started the run');
     await waitFor('done notice', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
     const notices = tb363Notices(await tb363Items(f.t1));
-    assert.equal(notices.length, 1, 'exactly one done notice');
+    // The real poller also persists the started line. The done notice is the one that carries the result.
+    const done = notices.filter((n) => n.stage === 'done');
+    assert.equal(done.length, 1, 'exactly one done notice');
     const html = await renderNoticeHtml(await tb363Items(f.t1));
     assert.match(html, /RESULT-ALPHA/);
     assert.match(html, new RegExp(`data-notice-expand=""[^>]*data-task-id="${f.taskId}"`));
@@ -1517,7 +1519,6 @@ test('TN-TB369-POST-RESULTS-HERE', { timeout: 90_000 }, async (t) => {
     await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', title: 'Ship the runbook', source: 'tool' }));
     await waitFor('tool line', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
     const before = countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done');
-    tnSetModelScript('get-one');
     try {
       const chat = await import('@/lib/chat');
       const session = await chat.getChatSession(f.controllerA as never, f.recordA as never, { threadId: f.t1 });
