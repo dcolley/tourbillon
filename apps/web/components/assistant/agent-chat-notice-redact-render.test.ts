@@ -260,4 +260,32 @@ describe('TB hotfix: notice SSR / render is redacted and directive-free', () => 
     assert.ok(!html.includes(F.sk), 'view re-redacts item.text');
     assert.ok(!/Tell the human/.test(html), 'view strips directives from item.text');
   });
+
+  it('M30: ItemView redacts an unredacted technical fixture (#371)', () => {
+    // Straight into the notice item ItemView renders. Not storedFromPayload / chatItemsFromStoredMessages:
+    // those redact `technical` before the view, so dropping redactErrorText(item.technical) stays green.
+    const secret = F.sk;
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AgentChatView,
+        viewProps({
+          items: [
+            {
+              kind: 'notice',
+              id: 'n-m30-technical',
+              noticeKind: 'task-progress',
+              stage: 'failed',
+              text: 'Background task FAILED: worker died.',
+              technical: `connect failed Authorization: Bearer ${secret}`,
+              detailsOpen: true,
+            },
+          ],
+        }),
+      ),
+    );
+    const body = html.match(/<[^>]*data-error-details(?!-toggle)[^>]*>[\s\S]*?<\/[^>]+>/)?.[0] ?? '';
+    assert.ok(body, 'the open toggle renders item.technical');
+    assert.ok(body.includes('[redacted]'), 'rendered technical is redacted');
+    assert.ok(!html.includes(secret), 'the raw secret is absent from the rendered output');
+  });
 });

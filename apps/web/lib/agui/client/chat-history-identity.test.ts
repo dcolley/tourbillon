@@ -93,6 +93,27 @@ describe('#373 mergeHistory / mergeHistoryPage referential identity', () => {
     assert.equal((merged.items[0] as { detailsOpen?: boolean }).detailsOpen, undefined);
   });
 
+  it('a notice that differs only in technical replaces that row; the sibling keeps its identity (M10)', () => {
+    // Every other field matches, including detailsOpen. The older cell also drops detailsOpen,
+    // so a chatItemEqual that ignores `technical` still sees a change there.
+    const sibling = assistant('a1', 'stay');
+    const shown = notice('n1', 'Background task FAILED: worker died.', {
+      stage: 'failed',
+      technical: 'exit 137',
+      detailsOpen: true,
+    });
+    const parsed = notice('n1', 'Background task FAILED: worker died.', {
+      stage: 'failed',
+      technical: 'exit 137 — oom',
+      detailsOpen: true,
+    });
+    const merged = mergeHistory(state([sibling, shown]), [{ ...sibling }, parsed]);
+    assert.equal(merged.items[0], sibling, 'the unchanged sibling keeps its identity');
+    assert.notEqual(merged.items[1], shown, 'a technical-only change is a new row');
+    assert.equal((merged.items[1] as { technical?: string }).technical, 'exit 137 — oom');
+    assert.equal((merged.items[1] as { detailsOpen?: boolean }).detailsOpen, true);
+  });
+
   it('mergeHistoryPage: the second identical newest page keeps the state reference', () => {
     const older = user('o1', 'earlier');
     const page = [user('u1', 'Hi'), assistant('a1', 'Yo')];
