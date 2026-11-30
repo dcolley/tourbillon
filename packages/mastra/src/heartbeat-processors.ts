@@ -15,6 +15,7 @@ import {
   stripAssistantReasoning,
   stripToolLoopAssistantMonologue,
 } from './responses-tool-loop-compat';
+import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { PinPlainUserAfterTrimProcessor } from './qwen-plain-user-guard';
 
 /**
@@ -55,5 +56,7 @@ export function buildHeartbeatInputProcessors(
         coalesceConsecutiveUserMessagesRule,
       ],
     }),
+    // After trim/compat: last look at the prompt the model will actually see.
+    createSecretMessageRedactionProcessor(),
   ];
 }

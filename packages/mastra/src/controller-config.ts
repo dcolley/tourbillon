@@ -32,6 +32,7 @@ import {
 import { buildChatWorkspace, buildCodeExecutionWorkspace } from './execution-workspace';
 import { agentNeedsMcpTools } from '@tourbillon/shared/mcp-registry';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
+import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { getMastraInstance } from './mastra-instance';
 
 export type { AgentController, AgentControllerEvent, AgentControllerMode, Session };
@@ -112,6 +113,7 @@ async function buildBackingAgent(
     tools: tools as any,
     memory: await getAgentMemory(options?.companySettings ?? null, agentRecord.runtimeConfig as AgentRuntimeConfig),
     inputProcessors: buildHeartbeatInputProcessors({ limit: contextBudget.limiterLimit }),
+    outputProcessors: [createSecretMessageRedactionProcessor()],
     ...(codeExecutionEnabled ? { workspace: buildCodeExecutionWorkspace() } : {}),
     ...toMastraDefaultOptions(generationOptions),
   });

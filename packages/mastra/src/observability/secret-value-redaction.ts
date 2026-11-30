@@ -1,5 +1,5 @@
 import type { AnySpan, SpanOutputProcessor } from '@mastra/core/observability';
-import { collectSecretValueEntries, scrubSecretValues } from '@tourbillon/shared';
+import { collectSecretValueEntries, redactAgentSecretsDeep, scrubSecretValues } from '@tourbillon/shared';
 
 /**
  * #100: Process-wide registry of known secret values (agent `runtimeConfig.secrets`, MCP
@@ -49,6 +49,15 @@ export function scrubKnownSecretValues<T>(value: T): T {
 }
 
 /**
+ * #100: What leaves an agent boundary (tool result, model prompt, stored message, span).
+ * Credential fields are removed even when the value was never registered; registered
+ * values are then scrubbed out of free text. Copy-on-write.
+ */
+export function redactOutboundSecrets<T>(value: T): T {
+  return scrubKnownSecretValues(redactAgentSecretsDeep(value));
+}
+
+/**
  * Span output processor: replaces known secret values with `[REDACTED:<keyName>]` in span
  * name, attributes, metadata, input, output, errorInfo and requestContext. Runs before every
  * exporter (TourbillonPostgresExporter, ArizeExporter). Mutates the span's fields by
@@ -60,10 +69,13 @@ export class SecretValueRedactionProcessor implements SpanOutputProcessor {
   process(span?: AnySpan): AnySpan | undefined {
     if (!span) return span;
     const entries = allKnownEntries();
-    if (entries.length === 0) return span;
     const s = span as unknown as Record<string, unknown>;
     for (const field of ['name', 'attributes', 'metadata', 'input', 'output', 'errorInfo', 'requestContext']) {
-      if (s[field] !== undefined) s[field] = scrubSecretValues(s[field], entries);
+      if (s[field] === undefined) continue;
+      // Structural redaction does not need the registry (adapter tokens, secrets maps).
+      // Value scrub then catches the same secret pasted into free text.
+      const structural = redactAgentSecretsDeep(s[field]);
+      s[field] = entries.length === 0 ? structural : scrubSecretValues(structural, entries);
     }
     return span;
   }
