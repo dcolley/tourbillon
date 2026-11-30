@@ -131,8 +131,9 @@ const signalLog: Array<{
   tagName: string | null;
   at: string;
   contextThreadId?: string | null;
+  contextAgentId?: string | null;
+  contextCompanyId?: string | null;
   contextKeys?: string[] | null;
-  requestContext?: { get?: (key: string) => unknown; keys?: () => Iterable<string> };
 }> = [];
 let queueHold: Promise<void> | null = null;
 
@@ -1046,13 +1047,19 @@ export async function buildFixture(opts: {
     ) {
       const attrs = (signal.attributes ?? {}) as Record<string, unknown>;
       const ctx = queueOpts?.requestContext;
+      let contextThreadId: string | null = null;
+      let contextAgentId: string | null = null;
+      let contextCompanyId: string | null = null;
       let contextKeys: string[] | null = null;
-      if (typeof ctx?.keys === 'function') {
-        try {
-          contextKeys = [...ctx.keys()].map(String).sort();
-        } catch {
-          contextKeys = null;
+      try {
+        if (typeof ctx?.get === 'function') {
+          contextThreadId = (ctx.get('threadId') as string | undefined) ?? null;
+          contextAgentId = (ctx.get('agentId') as string | undefined) ?? null;
+          contextCompanyId = (ctx.get('companyId') as string | undefined) ?? null;
         }
+        if (typeof ctx?.keys === 'function') contextKeys = [...ctx.keys()].map(String).sort();
+      } catch {
+        contextKeys = null;
       }
       signalLog.push({
         threadId: this?.thread?.getId?.() ?? 'unknown',
@@ -1060,9 +1067,10 @@ export async function buildFixture(opts: {
         stage: typeof attrs.stage === 'string' ? attrs.stage : null,
         tagName: typeof signal.tagName === 'string' ? signal.tagName : null,
         at: new Date().toISOString(),
-        contextThreadId: typeof ctx?.get === 'function' ? (ctx.get('threadId') as string | undefined) ?? null : null,
+        contextThreadId,
+        contextAgentId,
+        contextCompanyId,
         contextKeys,
-        requestContext: ctx,
       });
       const hold = queueHold;
       // Record the context, then call Mastra the way this harness always has:

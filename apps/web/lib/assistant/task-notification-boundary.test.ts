@@ -1474,16 +1474,18 @@ test('TN-TB369-WOKEN-LISTMYTASKS-SCOPE', { timeout: 90_000 }, async (t) => {
       await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', detail: 'RESULT-ALPHA', title: 'Ship the runbook' }));
       await waitFor('woken context', async () => tnSignalRecords({ taskId: f.taskId }).some((row) => row.contextThreadId === f.t1), 20_000);
       const queued = tnSignalRecords({ taskId: f.taskId }).find((row) => row.contextThreadId === f.t1);
-      assert.ok(queued?.requestContext, 'the production queueSignal received a request context');
-      assert.equal(queued.requestContext.get?.('threadId'), f.t1);
-      assert.equal(queued.requestContext.get?.('missing_scope'), undefined);
+      assert.equal(queued?.contextThreadId, f.t1);
+      assert.equal(queued?.contextAgentId, f.agentId);
+      assert.equal(queued?.contextCompanyId, f.companyId);
+      const { createChatRequestContext } = await import('@/lib/chat');
+      const ctx = await createChatRequestContext(f.recordA as never, { threadId: f.t1 });
+      assert.deepEqual(queued?.contextKeys, [...ctx.keys()].map(String).sort());
       const tools = await import('../../../../packages/mastra/src/tools/chat-task-tools');
       const { setChatTaskStatus } = await import('@tourbillon/db');
       await setChatTaskStatus(
         { companyId: f.companyId, agentId: f.agentId },
         { id: f.taskId, status: 'done', result: 'RESULT-ALPHA' },
       );
-      const ctx = queued.requestContext;
       const listed = (await tools.listMyTasksTool.execute!({ includeClosed: true }, { requestContext: ctx } as never)) as {
         error?: string;
         tasks?: Array<{ id: string; result?: string }>;
@@ -1602,9 +1604,11 @@ test('TN-TB369-XTENANT-DENIED', { timeout: 90_000 }, async (t) => {
   const f = await buildFixture({ seedPin: 't2', extraTaskOnB: true });
   try {
     await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', detail: 'RESULT-ALPHA' }));
-    await waitFor('A context', async () => tnSignalRecords({ taskId: f.taskId }).some((row) => row.requestContext), 20_000);
-    const ctx = tnSignalRecords({ taskId: f.taskId }).find((row) => row.requestContext)?.requestContext;
-    assert.ok(ctx);
+    await waitFor('A context', async () => tnSignalRecords({ taskId: f.taskId }).some((row) => row.contextThreadId === f.t1), 20_000);
+    const queued = tnSignalRecords({ taskId: f.taskId }).find((row) => row.contextThreadId === f.t1);
+    assert.equal(queued?.contextCompanyId, f.companyId);
+    const { createChatRequestContext } = await import('@/lib/chat');
+    const ctx = await createChatRequestContext(f.recordA as never, { threadId: f.t1 });
     const { getMyTaskTool } = await import('../../../../packages/mastra/src/tools/chat-task-tools');
     const denied = (await getMyTaskTool.execute!({ id: f.taskIdB }, { requestContext: ctx } as never)) as {
       error?: string;
