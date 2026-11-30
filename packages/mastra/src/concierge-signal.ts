@@ -335,7 +335,11 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
   // them BEFORE they are interpolated into contents or the attribute bag, for EVERY stage
   // (failed, waiting_on_user AND done — a secret can ride the title too).
   const title = redactErrorText(event.title.trim()) || 'untitled task';
-  const detail = event.detail ? redactErrorText(event.detail) : undefined;
+  const rawDetail = event.detail ?? '';
+  // Done announcements: slice to the 300-char event cap BEFORE redaction (RB-4) so a
+  // secret past the cut never enters the notice. Failed technical text is the other
+  // channel — redact the whole string, then the 2000-char cap (TB-HOTFIX M11/M14).
+  const detail = rawDetail ? redactErrorText(rawDetail.slice(0, 300)) : undefined;
   let contents: string;
   let technical: string | undefined;
   switch (event.stage) {
@@ -375,7 +379,7 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       // as `metadata.technical` (the slot Mastra stores) and rendered only behind the
       // [data-error-details] toggle.
       contents = `Background task "${title}" FAILED. The failure reason is available in the notice's error details.`;
-      technical = detail;
+      technical = rawDetail ? redactErrorText(rawDetail) : undefined;
       break;
     default:
       contents = `Background task update for "${title}".`;
@@ -390,6 +394,9 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       // §2: a redacted (then 120-char clamped) copy in the bag. The full text that
       // survives reload is metadata.technical; this copy is what the model sees in attrs.
       ...(technical ? { technical } : {}),
+      // Runner done that carries a result. Tool lines stay title-or-summary without this flag,
+      // so the busy row is not keyed on the literal "Result:" text.
+      ...(event.stage === 'done' && detail && event.source !== 'tool' ? { hasResult: '1' } : {}),
     }),
     contents,
     ...(technical ? { technical, metadata: { technical } } : {}),

@@ -23,6 +23,7 @@ import type * as schema from './schema/index';
 import { agents, companies, heartbeatRuns } from './schema/index';
 import { CHAT_TASK_OPEN_STATUSES, chatTasks, type ChatTask, type ChatTaskStatus } from './schema/chat-tasks';
 import { recordChatTaskActivity } from './chat-task-activity';
+import { prepareStoredChatTaskResult } from './chat-task-result';
 
 /** Any Drizzle Postgres database over this schema (the app pool, or an in-memory one in tests). */
 export type ChatTaskDb = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -195,6 +196,9 @@ export async function updateChatTask(
   if (input.status !== undefined) {
     updates.status = input.status;
     updates.completedAt = input.status === 'done' ? new Date() : null;
+    // Leaving done drops the previous run's result (RB-5). A later run that
+    // stores nothing must not keep announcing the old text.
+    if (input.status !== 'done') updates.result = null;
   }
   const [row] = await database
     .update(chatTasks)
@@ -220,17 +224,21 @@ export function chatTaskFinishUpdate(input: {
   notes: string | null;
   updatedAt: Date;
   completedAt: Date | null;
-  result?: string;
+  result?: string | null;
 } {
   const note = input.note?.trim();
   const notes = note ? [input.existingNotes, note].filter(Boolean).join('\n') : input.existingNotes;
   const now = input.now ?? new Date();
-  const resultText = input.result?.trim();
+  // Cap + redact on the way in. Leaving `done` clears a previous run's result (RB-5)
+  // so a reopen that finishes with no output cannot announce the old text.
+  const rawResult = input.result?.trim();
+  const resultText = rawResult ? prepareStoredChatTaskResult(rawResult) : '';
   return {
     status: input.status,
     notes,
     updatedAt: now,
     completedAt: input.status === 'done' ? now : null,
+    ...(input.status !== 'done' ? { result: null } : {}),
     ...(input.status === 'done' && resultText ? { result: resultText } : {}),
   };
 }

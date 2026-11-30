@@ -45,6 +45,7 @@ import {
   CHAT_TASK_ASK_PREFIX,
   CHAT_TASK_FAILURE_PREFIX,
 } from '@tourbillon/db';
+import { redactErrorText } from '@tourbillon/shared/redact-error';
 import type {
   HeartbeatJobData,
   ResolvedTaskRunnerSettings,
@@ -229,11 +230,13 @@ export async function taskRunSettleProgressEvent(opts: {
   }
   if (stored?.status === 'done') {
     const result = (stored.result ?? opts.resultText)?.trim();
+    // Slice to 300 before redaction (RB-4). Stored text already won over this run's output (RB-6).
+    const announced = result ? redactErrorText(result.slice(0, 300)) : '';
     return {
       ...base,
       stage: 'done',
       status: opts.wakeStatus,
-      ...(result ? { detail: result } : {}),
+      ...(announced ? { detail: announced } : {}),
     };
   }
   if (stored?.status === 'pending') {
@@ -246,7 +249,8 @@ export async function taskRunSettleProgressEvent(opts: {
   }
   // No read (or an unexpected row state): the historic settle mapping.
   // A successful settle still carries the wake's final output so the concierge can report it.
-  const doneResult = opts.settle === 'done' ? opts.resultText?.trim() : undefined;
+  let doneResult = opts.settle === 'done' ? opts.resultText?.trim() : undefined;
+  if (doneResult) doneResult = redactErrorText(doneResult.slice(0, 300));
   return {
     ...base,
     stage: opts.settle === 'done' ? 'done' : 'needs_review',

@@ -76,11 +76,11 @@ export function clearKnownSecrets(): void {
 }
 
 /**
- * Redact secret material from technical text, THEN clamp to TECHNICAL_MAX_CHARS.
- * Never blanks ordinary text: a string without secret material passes through unchanged
- * apart from the cap (MUST-7 / M11).
+ * Secret substitution only. Does not clamp. `redactErrorText` clamps technical
+ * notices to TECHNICAL_MAX_CHARS; a stored task result uses this and its own cap
+ * (PTTP-4, about 8000) so a long result is not cut to 2000.
  */
-export function redactErrorText(text: string): string {
+export function redactSecrets(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return '';
   let out = text;
   for (const rule of SECRET_RULES) {
@@ -102,8 +102,18 @@ export function redactErrorText(text: string): string {
   for (const known of knownSecretValues) {
     if (out.includes(known)) out = out.split(known).join(REDACTED);
   }
+  return out;
+}
+
+/**
+ * Redact secret material from technical text, THEN clamp to TECHNICAL_MAX_CHARS.
+ * Never blanks ordinary text: a string without secret material passes through unchanged
+ * apart from the cap (MUST-7 / M11).
+ */
+export function redactErrorText(text: string): string {
+  const out = redactSecrets(text);
   if (out.length > TECHNICAL_MAX_CHARS) {
-    out = `${out.slice(0, TECHNICAL_MAX_CHARS)}${TRUNCATION_MARKER}`;
+    return `${out.slice(0, TECHNICAL_MAX_CHARS)}${TRUNCATION_MARKER}`;
   }
   return out;
 }
