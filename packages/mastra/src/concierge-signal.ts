@@ -17,6 +17,10 @@
 // S307-S2 (#304 softs): type-only subpath import (no runtime barrel side effects) - the
 // shared union keeps publisher (scheduler) and parser (web) on one status contract.
 import type { TaskProgressStage, TaskProgressStatus } from '@tourbillon/shared/types';
+// TB-HOTFIX-REDACT (MUST-1/MUST-2): the ONE redactor + directive stripper, applied at
+// FORMAT time so no secret and no model-directed instruction ever reaches contents,
+// attributes, or the persisted technical text for ANY stage.
+import { redactErrorText } from '@tourbillon/shared/redact-error';
 
 /** Tag name the free-chat concierge sees on Run Task progress signals. */
 export const TASK_PROGRESS_TAG_NAME = 'task-progress';
@@ -28,6 +32,16 @@ export type ConciergeSignalAttributes = Record<string, string | number | boolean
 export const CONCIERGE_ATTRIBUTE_VALUE_LIMIT = 120;
 export const CONCIERGE_CONTENTS_LIMIT = 500;
 
+/**
+ * Signal-level metadata Mastra 1.81 actually persists.
+ * `signalToDBMessage` stores `{id, type, tagName, createdAt, acceptedAt, attributes, metadata, author, transient}`
+ * and does not keep a top-level `technical`. The redacted failure text lives at `metadata.technical`.
+ */
+export interface ConciergeSignalMetadata {
+  /** Redacted technical text (already through redactErrorText; cap TECHNICAL_MAX_CHARS). */
+  technical?: string;
+}
+
 /** Minimal shape of Mastra's `AgentSignalInput` this helper writes. */
 export interface ConciergeSignalInput {
   /** Stable id so a later dismiss/pause can cancel THIS queued signal by id. */
@@ -37,12 +51,23 @@ export interface ConciergeSignalInput {
   contents: string;
   /** TB-363 MUST-7: delivery-only signal (wake runs, no stored row — persistence filters skip transient). */
   transient?: boolean;
+  /** TB-HOTFIX-REDACT N1(a): persisted as `content.metadata.signal.metadata`. */
+  metadata?: ConciergeSignalMetadata;
 }
 
 /** The one Session method this helper needs (Mastra Session.queueSignal). */
 export interface QueueSignalSession {
   queueSignal(
-    signal: { type: 'reactive'; tagName?: string; attributes?: ConciergeSignalAttributes; contents: string; id?: string; transient?: boolean },
+    signal: {
+      type: 'reactive';
+      tagName?: string;
+      attributes?: ConciergeSignalAttributes;
+      contents: string;
+      id?: string;
+      transient?: boolean;
+      /** Mastra's AgentSignalInput types this as Record<string, unknown>. We only write `technical`. */
+      metadata?: Record<string, unknown>;
+    },
     opts?: Record<string, unknown>,
   ): Promise<void> | void;
 }
@@ -77,7 +102,16 @@ export interface PersistSignalAgent {
    * persist-without-wake; `sendSignal` honours `ifIdle.behavior` (agent/agent.d.ts:1474).
    */
   sendSignal(
-    signal: { type: 'reactive'; tagName?: string; attributes?: ConciergeSignalAttributes; contents: string; id?: string; transient?: boolean },
+    signal: {
+      type: 'reactive';
+      tagName?: string;
+      attributes?: ConciergeSignalAttributes;
+      contents: string;
+      id?: string;
+      transient?: boolean;
+      /** Mastra's AgentSignalInput types this as Record<string, unknown>. We only write `technical`. */
+      metadata?: Record<string, unknown>;
+    },
     target: {
       resourceId: string;
       threadId: string;
@@ -116,16 +150,11 @@ export async function persistConciergeSignal(
   // accepted.action 'blocked' (thread-blocked) with nothing persisted. Tool moves always land
   // while the origin thread is busy, so 'persist' on both sides of the idle policy is the
   // no-wake path: the row lands, zero runs start.
-  const result = agent.sendSignal(
-    {
-      type: 'reactive',
-      tagName: input.tagName ?? TASK_PROGRESS_TAG_NAME,
-      attributes: sanitizeSignalAttributes(input.attributes),
-      contents: clampContents(input.contents),
-      id,
-    },
-    { ...target, ifIdle: { behavior: 'persist' }, ifActive: { behavior: 'persist' } },
-  );
+  const result = agent.sendSignal(toMastraSignal(input, id), {
+    ...target,
+    ifIdle: { behavior: 'persist' },
+    ifActive: { behavior: 'persist' },
+  });
   const decision = await result.accepted;
   // TB-363 CONT3 root cause: never await `result.persisted` — see docstring. Swallow its
   // rejection so the unhandled promise can't crash the bridge subscriber.
@@ -136,9 +165,12 @@ export async function persistConciergeSignal(
 function printableAttribute(value: unknown): string | number | boolean | null | undefined {
   if (value === null || value === undefined) return undefined;
   if (typeof value === 'string') {
-    return value.length > CONCIERGE_ATTRIBUTE_VALUE_LIMIT
-      ? `${value.slice(0, CONCIERGE_ATTRIBUTE_VALUE_LIMIT - 1)}…`
-      : value;
+    // TB-HOTFIX-REDACT (MUST-1 / M14): REDACT FIRST, then clamp — a secret past the bag
+    // limit must never survive as a clamped prefix.
+    const redacted = redactErrorText(value);
+    return redacted.length > CONCIERGE_ATTRIBUTE_VALUE_LIMIT
+      ? `${redacted.slice(0, CONCIERGE_ATTRIBUTE_VALUE_LIMIT - 1)}…`
+      : redacted;
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   return undefined; // objects/arrays never belong in the attribute bag
@@ -158,9 +190,42 @@ export function sanitizeSignalAttributes(
 }
 
 function clampContents(contents: string): string {
-  const trimmed = contents.trim();
+  // TB-HOTFIX-REDACT (M14): redact BEFORE clamp — the visible prefix of a clamped
+  // notice must never be a secret fragment.
+  const trimmed = redactErrorText(contents).trim();
   if (trimmed.length <= CONCIERGE_CONTENTS_LIMIT) return trimmed;
   return `${trimmed.slice(0, CONCIERGE_CONTENTS_LIMIT - 1)}…`;
+}
+
+/**
+ * TB-HOTFIX-REDACT N1(a): the only metadata Mastra persists. Re-redact here so a
+ * caller that sets `metadata.technical` directly cannot skip the format-path redactor.
+ * `redactErrorText` is idempotent and already caps at TECHNICAL_MAX_CHARS.
+ */
+function persistedSignalMetadata(metadata: ConciergeSignalMetadata | undefined): Record<string, unknown> | undefined {
+  const technical = typeof metadata?.technical === 'string' ? redactErrorText(metadata.technical) : '';
+  if (!technical) return undefined;
+  // Fresh literal, so `technical` stays a string at runtime. Mastra's parameter type is
+  // Record<string, unknown>; the reload parser narrows this key back to string.
+  const stored: Record<string, unknown> = { technical };
+  return stored;
+}
+
+/** The signal object both persist and queue hand to Mastra. No top-level `technical`. */
+function toMastraSignal(input: ConciergeSignalInput, id: string) {
+  const metadata = persistedSignalMetadata(input.metadata);
+  return {
+    type: 'reactive' as const,
+    tagName: input.tagName ?? TASK_PROGRESS_TAG_NAME,
+    attributes: sanitizeSignalAttributes(input.attributes),
+    contents: clampContents(input.contents),
+    id,
+    // TB-363 MUST-7 (PM N-3): a covered go-between reply is delivery-only — Mastra's
+    // persistence filters drop transient signals, so the wake turn runs WITHOUT storing a
+    // second notice row (filter-messages-for-persistence:22274, agent-DtdQ6un6.js).
+    ...(input.transient ? { transient: true as const } : {}),
+    ...(metadata ? { metadata } : {}),
+  };
 }
 
 /**
@@ -173,17 +238,7 @@ export async function queueConciergeSignal(
   input: ConciergeSignalInput,
 ): Promise<{ signalId: string }> {
   const id = input.id ?? `sig-${randomId()}`;
-  await session.queueSignal({
-    type: 'reactive',
-    tagName: input.tagName ?? TASK_PROGRESS_TAG_NAME,
-    attributes: sanitizeSignalAttributes(input.attributes),
-    contents: clampContents(input.contents),
-    id,
-    // TB-363 MUST-7 (PM N-3): a covered go-between reply is delivery-only — Mastra's
-    // persistence filters drop transient signals, so the wake turn runs WITHOUT storing a
-    // second notice row (filter-messages-for-persistence:22274, agent-DtdQ6un6.js).
-    ...(input.transient ? { transient: true } : {}),
-  });
+  await session.queueSignal(toMastraSignal(input, id));
   return { signalId: id };
 }
 
@@ -241,6 +296,19 @@ export interface TaskProgressSignalPayload {
   attributes: ConciergeSignalAttributes;
   contents: string;
   /**
+   * TB-HOTFIX-REDACT (§2): redacted technical text for the failed notice's
+   * [data-error-details] toggle body. Already through redactErrorText (cap
+   * TECHNICAL_MAX_CHARS). Mastra does not persist this top-level field — the copy
+   * that survives reload is `metadata.technical`. A redacted, then 120-char clamped,
+   * copy may also sit in `attributes.technical` for the model-visible attribute bag.
+   */
+  technical?: string;
+  /**
+   * TB-HOTFIX-REDACT N1(a): the slot `signalToDBMessage` keeps
+   * (`content.metadata.signal.metadata`). Same redacted string as `technical`.
+   */
+  metadata?: ConciergeSignalMetadata;
+  /**
    * TB-363 MUST-7 (PM N-3): delivery-only signal — the runner's go-between reply rides on it,
    * but Mastra must NOT store a second notice row (`#persistSignal` skips transient signals).
    */
@@ -254,8 +322,14 @@ export interface TaskProgressSignalPayload {
  * needs another look (it retries), a skipped one is parked and needs a human decision.
  */
 export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskProgressSignalPayload {
-  const title = event.title.trim() || 'untitled task';
+  // TB-HOTFIX-REDACT (MUST-1): title and detail arrive from the scheduler/runner and may
+  // echo provider error strings (API keys, tokens, URL userinfo passwords, JWTs). REDACT
+  // them BEFORE they are interpolated into contents or the attribute bag, for EVERY stage
+  // (failed, waiting_on_user AND done — a secret can ride the title too).
+  const title = redactErrorText(event.title.trim()) || 'untitled task';
+  const detail = event.detail ? redactErrorText(event.detail) : undefined;
   let contents: string;
+  let technical: string | undefined;
   switch (event.stage) {
     case 'started':
       // Neutral system voice (soft-pack S6): the signal is tagged context, not the agent's
@@ -275,15 +349,21 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       // #339: the go-between wake — relay the STATED ask (#340 contract), never invent one.
       // TB-363 A2: the stored notice text is what the human sees, so it must also say HOW to
       // answer — a reply in this thread resumes the task (status pending, #340 contract).
+      // TB-HOTFIX-REDACT (MUST-2): the model-directed instruction ("Ask them for exactly
+      // that; … resume the task …") is GONE from the human-visible line — the resume path is
+      // driven by the reply, not by this text. The exact ask and "reply here" stay (A2).
       contents = `Background task "${title}" is waiting on the human${
-        event.detail ? `: ${event.detail}` : ''
-      }. Ask them for exactly that; they can reply here; resume the task (status pending) when they answer.`;
+        detail ? `: ${detail}` : ''
+      }. They can reply here; the task resumes (status pending) when they answer.`;
       break;
     case 'failed':
       // #340 honesty: a runner failure is a FAILURE, not a question for the human.
-      contents = `Background task "${title}" FAILED${
-        event.detail ? `: ${event.detail}` : ''
-      }. Tell the human it failed and offer a retry (resume re-queues it) — do NOT present it as waiting on their input.`;
+      // TB-HOTFIX-REDACT (MUST-2 / MUST-3): the visible line is a short friendly FAILURE
+      // line — no stack, no directives, no secrets. The redacted technical text is persisted
+      // as `metadata.technical` (the slot Mastra stores) and rendered only behind the
+      // [data-error-details] toggle.
+      contents = `Background task "${title}" FAILED. The failure reason is available in the notice's error details.`;
+      technical = detail;
       break;
     default:
       contents = `Background task update for "${title}".`;
@@ -295,8 +375,12 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       runId: event.runId,
       stage: event.stage,
       status: event.status,
+      // §2: a redacted (then 120-char clamped) copy in the bag. The full text that
+      // survives reload is metadata.technical; this copy is what the model sees in attrs.
+      ...(technical ? { technical } : {}),
     }),
     contents,
+    ...(technical ? { technical, metadata: { technical } } : {}),
   };
 }
 

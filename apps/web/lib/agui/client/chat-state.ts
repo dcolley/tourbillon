@@ -74,6 +74,15 @@ export interface TaskNoticeItem {
   noticeKind: 'task-progress';
   stage: string;
   text: string;
+  /**
+   * TB-HOTFIX-REDACT (§2/MUST-3 / N1a): redacted technical text for the FAILED notice,
+   * rendered only inside the [data-error-details] toggle body (React text, escaped).
+   * On reload this is `content.metadata.signal.metadata.technical` — the full redacted
+   * text Mastra persists (capped at 2000). Not the 120-char attribute-bag copy.
+   */
+  technical?: string;
+  /** TB-HOTFIX-REDACT §2 test seam (same name as #364 FailureBlock): render the open state. */
+  detailsOpen?: boolean;
   taskId?: string;
   runId?: string;
   at?: string;

@@ -112,6 +112,7 @@ export async function runWithHarness(
     projectId,
     jobId: runId,
     agentRuntimeConfig: agentRecord.runtimeConfig as AgentRuntimeConfig,
+    agentAdapterConfig: agentRecord.adapterConfig,
   });
 
   // Hex-only id so harness UI events and Mastra/Phoenix spans share one trace.

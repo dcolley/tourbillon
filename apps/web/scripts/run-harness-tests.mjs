@@ -38,6 +38,8 @@ export const WEB_ROOT = fileURLToPath(new URL('..', import.meta.url));
  */
 export const HARNESS_TEST_FILES = [
   'lib/auth/run-id-header-114.test.ts', // #114: run-id header never replaces the signed run
+  'lib/auth/issue-interactions-115.test.ts', // #115: requestConfirmation interactions route auth + tenancy
+  'lib/auth/agent-token-archived.test.ts', // #116 / #120: chat and run tokens vs archived, paused, timer-paused
   'lib/chat-send-key.test.ts',
   'lib/harness/callback-chat.test.ts',
   'lib/harness/callback-gate.test.ts',
@@ -55,6 +57,8 @@ export const HARNESS_TEST_FILES = [
   'lib/assistant/task-progress-bridge.test.ts',
   // TB-363 (verdict 5c93eddd soft N-1): the persist-path agent-pool eviction killer.
   'lib/chat/registry-chat-session-id-332-s1.test.ts',
+  // TB-HOTFIX-REDACT: the SSR notice render seed (M3/M5/M6/M7/M8/M9/M13/M15 kills, MUST-SSR canary).
+  'components/assistant/agent-chat-notice-redact-render.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';
