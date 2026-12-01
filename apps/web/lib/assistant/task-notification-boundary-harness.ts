@@ -145,7 +145,7 @@ let bridgeMod: BridgeMod | null = null;
 let chatMod: ChatMod | null = null;
 let admin: Redis | null = null;
 let protoPatched = false;
-const forwardedLog: Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null }> = [];
+const forwardedLog: Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null; requestContext?: { get?: (k: string) => unknown; keys?: () => Iterable<string> } | null }> = [];
 const signalLog: Array<{
   threadId: string;
   taskId: string | null;
@@ -346,20 +346,30 @@ function lastUserRoleText(prompt: unknown): string | null {
 
 /** PTTP-4: script the fake model to emit a tool call, then answer from the tool result. */
 let modelScript: 'list-and-get' | 'get-one' | null = null;
+// MUST-N opt-in: ONLY the two dedicated woken cells (they set the script before the
+// wake) may use the last-user-role id fallback below. Gating on this flag kept the
+// committed boundary cells byte-identical to HEAD (an ungated fallback regressed
+// TN-TB369-N3-RESULT-KEPT: its prompt is colon-less and the text was pinned).
+let wakeIdFallbackArmed = false;
 export function tnSetModelScript(script: 'list-and-get' | 'get-one' | null): void {
   modelScript = script;
+  wakeIdFallbackArmed = script !== null;
 }
 
 function scriptedChunks(script: 'list-and-get' | 'get-one', blob: string, taskId: string): Array<Record<string, unknown>> | null {
-  const oks = blob.split('"ok":true').length - 1;
-  const mentions = blob.split('listMyTasks').length + blob.split('getMyTask').length;
-  if (mentions > 8 || blob.includes('missing_scope') || blob.includes('task_not_found')) return null;
+  // Progress is detected by OUR tool-call ids appearing in the prompt (each executed
+  // round adds its result under the same callId), NOT by '"ok":true' — the chat-task
+  // tools return {tasks:[…]}/{task:{…}} shapes without an ok key, so an ok-counter kept
+  // the list-and-get script stuck on listMyTasks and the woken echo never landed.
+  const hasList = blob.includes('tn-listMyTasks');
+  const hasGet = blob.includes('tn-getMyTask');
+  if (blob.includes('missing_scope') || blob.includes('task_not_found')) return null;
   if (script === 'get-one') {
-    if (oks >= 1) return null;
+    if (hasGet) return null;
     return toolChunks('getMyTask', { id: taskId });
   }
-  if (oks <= 0) return toolChunks('listMyTasks', {});
-  if (oks === 1) return toolChunks('getMyTask', { id: taskId });
+  if (!hasList) return toolChunks('listMyTasks', {});
+  if (!hasGet) return toolChunks('getMyTask', { id: taskId });
   return null;
 }
 
@@ -401,7 +411,26 @@ function makeModel(holdUser: boolean) {
         : !blob.includes('TN-HOLD-USER') && blob.includes('<task-progress');
       const holdThis = holdUser && !notice && (lastUser ?? blob).includes('TN-HOLD-USER') && userHolds === 0;
       if (holdThis) userHolds += 1;
-      const taskId = /"taskId"\s*:\s*"([^"]+)"/.exec(blob)?.[1] ?? 'unknown-task';
+      // MUST-N: byte-identical to HEAD when the whole-blob colon form resolves (ordinary
+      // turns). The last-user-role fallback applies ONLY for the woken result turn — a
+      // <task-progress ... hasResult="1" ...> line whose prompt has no resolvable colon
+      // id (HEAD's 'unknown-task' — where the woken tool round asked for a task that does
+      // not exist and the echo never landed). Whole-blob attribute/flat forms regressed
+      // 14 boundary cells (chat-task skill INSTRUCTIONS example markup poisons the first
+      // match), so they stay out entirely.
+      const taskIdColon = /"taskId"\s*:\s*"([^"]+)"/.exec(blob)?.[1];
+      const taskId =
+        taskIdColon ??
+        (wakeIdFallbackArmed && (lastUser ?? '').includes('<task-progress') && /hasResult=\\*"1\\*"/.test(lastUser ?? '')
+          ? (() => {
+              const lf = (lastUser ?? '').replace(/\\+/g, '');
+              return (
+                /taskId="([^"\\\s]+)"/.exec(lf)?.[1] ??
+                /"taskId"\s*:\s*"([^"]+)"/.exec(lf)?.[1] ??
+                'unknown-task'
+              );
+            })()
+          : 'unknown-task');
       const stage = /"stage"\s*:\s*"([^"]+)"/.exec(blob)?.[1] ?? 'done';
       callLog.push({ identity: notice ? 'notice' : 'user', notice, at: new Date().toISOString(), blob: blob.slice(0, 20000) });
       entries += 1;
@@ -423,11 +452,22 @@ function makeModel(holdUser: boolean) {
       // missing scope makes the tool return missing_scope instead -> no RESULT= suffix.
       const toolResultEcho =
         /"result":"([^"\\]{1,64})"/.exec(blob)?.[1] ?? /result\\":\\"([^"\\]{1,64})/.exec(blob)?.[1];
+      // TB-384 MUST-N: the woken notice turn may run its OWN scripted tool round; when
+      // the tool result is in THIS model call's prompt (i.e. produced by the woken run's
+      // own tool execution under the forwarded context), the notice turn answers with the
+      // echo instead of the plain visible line. No scope -> missing_scope -> no echo.
+      // Woken-run echo must be checked BEFORE the notice classification: after the tool
+      // round the last user-role text is no longer the <task-progress> line, yet OUR
+      // getMyTask callId in THIS prompt (the tool having executed under the forwarded
+      // context) plus a real result value proves the woken run read the result itself.
+      const wokenEcho = modelScript && blob.includes('tn-getMyTask') && toolResultEcho
+        ? `posted result for ${postedId} RESULT=${toolResultEcho}`
+        : null;
       const text = scripted
         ? ''
         : askedForResult
           ? `posted result for ${postedId}${toolResultEcho ? ` RESULT=${toolResultEcho}` : ''}`
-          : notice
+          : wokenEcho ?? (notice
             ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
             : holdThis
               ? HELD_MARKER
@@ -435,7 +475,7 @@ function makeModel(holdUser: boolean) {
                 ? BYSTANDER_MARKER
                 : modelScript && blob.includes(taskId)
                   ? `posted result for ${taskId}`
-                  : USER_MARKER;
+                  : USER_MARKER);
       const id = 'tn-stream';
       const chunks = scripted
         ? [
@@ -477,7 +517,7 @@ async function openReader() {
 }
 
 /** Entries per the REAL Session.queueSignal received (post-forwarding), for P13/P17 leaves. */
-export function tnForwardedSignals(taskId?: string): Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null }> {
+export function tnForwardedSignals(taskId?: string): Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null; requestContext?: { get?: (k: string) => unknown; keys?: () => Iterable<string> } | null }> {
   return forwardedLog.filter((r) => taskId === undefined || r.taskId === taskId);
 }
 
@@ -1116,6 +1156,9 @@ export async function buildFixture(opts: {
         taskId: typeof attrs2.taskId === 'string' ? attrs2.taskId : null,
         contextThreadId: fwdThreadId,
         contextKeys: fwdKeys,
+        // TB-384 MUST-N: store the object the REAL queueSignal received — the TN cells
+        // run the tools through THIS object, not a rebuilt one.
+        requestContext: fwdCtx ?? null,
       });
       return original.call(this, signal, queueOpts);
     };
