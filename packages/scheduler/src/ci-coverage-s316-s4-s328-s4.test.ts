@@ -175,6 +175,13 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         'lib/chat/registry-chat-session-id-332-s1.test.ts',
         // TB-HOTFIX-REDACT: SSR notice render seed — CI must actually run it (MUST-CI).
         'components/assistant/agent-chat-notice-redact-render.test.ts',
+        // TB-370-FIX1 (audit A41/MUST-4): the #364 failure/retry suites — unpinned is not a
+        // kill. Mirror of HARNESS_TEST_FILES (M63-M69 killer files).
+        'lib/agui/client/send-error-364.test.ts',
+        'lib/agui/failure-marker-364.test.ts',
+        'components/assistant/agent-chat-failure-ui-364.test.ts',
+        'lib/agui/client/agent-chat-client-retry-364.test.ts',
+        'app/api/agui/agui-route.test.ts',
         // #373: no-op poll identity and typing render counts.
         'lib/agui/client/chat-history-identity.test.ts',
         'components/assistant/agent-dms-poll-identity.test.ts',

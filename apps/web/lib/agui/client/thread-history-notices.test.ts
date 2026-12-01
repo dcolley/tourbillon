@@ -279,3 +279,91 @@ describe('TB-363 task-progress notices in stored transcript', () => {
     assert.deepEqual(other.map((n) => n.stage), ['waiting_on_user', 'done'], 'supersede is per-task');
   });
 });
+/* TB-370-FIX3 (gate d893892 MUST-3 / MUST-5): the HISTORY layer must redact on its own —
+ * a raw copy at chatItemsFromStoredMessages stays invisible to view-layer re-redaction, so
+ * M66 (tb364UserItem copying marker.technical without classifySendError) and M70
+ * (taskProgressNoticeItem dropping redactErrorText/stripNoticeDirectives) need cells that
+ * assert on the CONSTRUCTED items, not the rendered HTML. Fixtures synthetic.
+ */
+const SK_HIST = "sk" + "-hist9F2aB7cD1eF3aB6c";
+const SK_HIST_BODY = "hist9F2aB7cD1eF3aB6c";
+
+describe("TB-364 history-layer redaction (gate MUST-3/MUST-5)", () => {
+  it("M66/MUST-3: a stored failed marker with a raw sk- technical constructs a clean item.failure.technical", () => {
+    const technical = "upstream provider said: key " + SK_HIST + " rejected (status 503)";
+    assert.ok(technical.includes(SK_HIST_BODY), "fixture self-check: the row carries the secret");
+    const row = {
+      id: "u-m66-1",
+      role: "user",
+      content: {
+        format: 2,
+        parts: [{ type: "text", text: "deploy the runbook please" }],
+        metadata: {
+          tb364Key: "key-m66-1",
+          tb364State: "failed",
+          tb364Category: "provider_unavailable",
+          tb364Retryable: false,
+          tb364Attempts: 1,
+          tb364Technical: technical,
+        },
+      },
+    } as unknown as StoredThreadMessage;
+    const items = chatItemsFromStoredMessages([row]);
+    const user = items.find((i) => i.kind === "user") as Extract<AgentChatItem, { kind: "user" }> | undefined;
+    assert.ok(user, "user item constructed");
+    assert.equal(user.delivery, "failed");
+    assert.equal(user.clientMessageId, "key-m66-1");
+    assert.ok(user.failure, "failure set from the marker");
+    assert.equal(typeof user.failure.technical, "string");
+    assert.ok(!user.failure.technical.includes(SK_HIST_BODY), "M66: raw secret survives the history layer; got: " + user.failure.technical);
+    assert.ok(!/sk-[A-Za-z0-9]/.test(user.failure.technical), "M66: sk- shape survives; got: " + user.failure.technical);
+    assert.equal(user.failure.fromServer, true);
+    assert.ok(user.failure.friendly && user.failure.friendly.title.length > 0, "classified via classifySendError (friendly copy present)");
+    assert.equal(user.attempts, 1, "A23: attempts read from the stored marker");
+  });
+
+  function m70LegacyRow(): StoredThreadMessage {
+    const rawContents = 'Background task "Sync" FAILED: provider key ' + SK_HIST + ' rejected. Report the failure; do NOT present it as waiting on their input. Tell the human it failed.';
+    assert.ok(rawContents.includes(SK_HIST_BODY) && /Tell the human/i.test(rawContents), "fixture self-check");
+    return {
+      id: "sig-m70-1",
+      role: "signal",
+      content: {
+        format: 2,
+        parts: [{ type: "text", text: rawContents }],
+        metadata: {
+          signal: {
+            id: "sig-m70-1",
+            type: "reactive",
+            tagName: "task-progress",
+            attributes: { taskId: "task-m70", runId: "run-m70", stage: "failed", status: "failed" },
+          },
+        },
+      },
+      type: "task-progress",
+    } as unknown as StoredThreadMessage;
+  }
+
+  it("M70/MUST-5: chatItemsFromStoredMessages(legacyFailedRow) gives notice item.text with no secret and no directive", () => {
+    const n = notices(chatItemsFromStoredMessages([m70LegacyRow()]));
+    assert.equal(n.length, 1);
+    assert.equal(n[0]!.stage, "failed");
+    assert.ok(!n[0]!.text!.includes(SK_HIST_BODY), "M70: secret survives at the HISTORY layer; item.text=" + n[0]!.text);
+    assert.ok(!/sk-[A-Za-z0-9]/.test(n[0]!.text!), "M70: sk- shape in item.text; got " + n[0]!.text);
+    assert.ok(!/Tell the human/i.test(n[0]!.text!), "M70: model directive survives item.text; got " + n[0]!.text);
+    assert.ok(/FAILED/i.test(n[0]!.text!), "the human-facing failure line still survives (M11)");
+  });
+
+  // TB-364 contract M71 (rev4 §5 line 354), own cell so the M71 kill has its own leaf:
+  // the failed-notice item.technical is built at thread-history.ts via
+  // redactErrorText(stripNoticeDirectives(...)). The view re-redacts on render
+  // (A42/M64 site), so only a CONSTRUCTED-item assertion kills the M71 mutant.
+  it("M71: constructed failed-notice item.technical is redacted and directive-free at the HISTORY layer", () => {
+    const n = notices(chatItemsFromStoredMessages([m70LegacyRow()]));
+    assert.equal(n.length, 1);
+    assert.equal(typeof n[0]!.technical, "string", "failed notice carries item.technical");
+    assert.ok(!n[0]!.technical!.includes(SK_HIST_BODY), "M71: raw secret survives at the HISTORY technical layer; got " + n[0]!.technical);
+    assert.ok(!/sk-[A-Za-z0-9]/.test(n[0]!.technical!), "M71: sk- shape in constructed item.technical; got " + n[0]!.technical);
+    assert.ok(!/Tell the human/i.test(n[0]!.technical!), "M71: model directive survives item.technical; got " + n[0]!.technical);
+  });
+});

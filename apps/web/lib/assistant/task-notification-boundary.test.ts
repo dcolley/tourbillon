@@ -650,6 +650,7 @@ test('TN-STOP-BORROWED-CLIENTS', { timeout: 20_000 }, async (t) => {
   if (await skipIfIncompatible(t, 'TN-STOP-BORROWED-CLIENTS')) return;
   await bridgeReset();
   const client = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 2 });
+  client.on('error', (err: unknown) => tnTrace('probe-subscriber:error', { err: String(err) }));
   let quitCalled = false;
   const borrowed = {
     claim: async (key: string, ttl: number) => {
@@ -797,6 +798,7 @@ test('TN-START-CONCURRENT', { timeout: 30_000 }, async (t) => {
   await bridgeReset();
   await stopRedisObserver();
   const admin = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+  admin.on('error', (err: unknown) => tnTrace('probe-admin:error', { err: String(err) }));
   const clientCount = async () =>
     String(await admin.call('CLIENT', 'LIST'))
       .split('\n')
@@ -909,6 +911,7 @@ test('TN-START-FAIL-RETRY', { timeout: 30_000 }, async (t) => {
   await bridgeReset();
   await stopRedisObserver();
   const admin = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+  admin.on('error', (err: unknown) => tnTrace('probe-admin:error', { err: String(err) }));
   const clientCount = async () =>
     String(await admin.call('CLIENT', 'LIST'))
       .split('\n')
@@ -1421,6 +1424,415 @@ test('TN-TBHOTFIX-CANCEL-SILENT', { timeout: 90_000 }, async (t) => {
   });
 });
 
+
+/* ══ TB-364 (PR #370) task-notification cells — gate d893892 §2/§4.3 ════════════════
+ * Seven TN-TB364-* cells over REAL Postgres + Redis (contract §7): the failed/waiting/
+ * discarded markers, the idempotency key and the attempts cap must be facts of storage
+ * written by the SAME server functions the AG-UI route calls (persistRunOutcomeMarker,
+ * persistQueueMarkerRow, persistDiscardMarker, claimAguiRun) and read back by the
+ * INDEPENDENT PostgresStore reader (tnFreshMessages) — a fresh browser with cleared
+ * client storage sees the same state. Fixtures synthetic only.
+ * ═══════════════════════════════════════════════════════════════════════════════════ */
+import {
+  persistRunOutcomeMarker,
+  persistQueueMarkerRow,
+  persistDiscardMarker,
+  isKeyDiscarded,
+  classifyRunFailure,
+  DISCARDED_PLACEHOLDER_TEXT,
+  type MarkerSessionLike,
+} from '@/lib/agui/failure-marker';
+import { claimAguiRun } from '@/lib/agui/run-claims';
+
+const TN364_SK_BODY = "tn9F2aB7cD1eF3aB6c";
+const tn364Sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const tn364Rnd = () => Math.random().toString(36).slice(2, 10);
+
+function tn364ResourceId(f: Awaited<ReturnType<typeof buildFixture>>): string {
+  try {
+    return sessionIdentityOf(f.userSession as unknown as object).resourceId;
+  } catch {
+    return "company-" + f.companyId + ":chat:tn364";
+  }
+}
+
+function tn364Session(f: Awaited<ReturnType<typeof buildFixture>>) {
+  return f.userSession as unknown as MarkerSessionLike;
+}
+
+async function tn364UserItems(threadId: string) {
+  // Storage list order is the read contract (the existing TN cells pin it); only
+  // the seeded sentinel is hidden. No re-sorting here.
+  const items = await tb363Items(threadId);
+  const keep = items.filter(
+    (i) =>
+      (i as { kind?: string }).kind === "user" &&
+      !String((i as { text?: string }).text ?? "").startsWith("TN-USABLE-SENTINEL"),
+  );
+  return keep as unknown as Array<Record<string, unknown>>;
+}
+
+async function tn364Row(f: Awaited<ReturnType<typeof buildFixture>>, needle: string): Promise<Record<string, unknown> | undefined> {
+  for (const raw of await tnFreshMessages(f.t1)) {
+    if (!raw.includes(needle)) continue;
+    try {
+      const o = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof o.content === "string") o.content = JSON.parse(o.content as string);
+      return o;
+    } catch {
+      /* blob fallback row */
+    }
+  }
+  return undefined;
+}
+
+async function tn364Cell(
+  name: string,
+  fn: (f: Awaited<ReturnType<typeof buildFixture>>) => Promise<void>,
+  opts: { holdUser?: boolean } = {},
+): Promise<void> {
+  if (opts.holdUser === true) {
+    await bridgeReset();
+    await bridgeStart();
+  }
+  const f = await buildFixture({ seedPin: "t2", holdUser: opts.holdUser === true });
+  try {
+    await fn(f);
+    recordVerdict(name, "GREEN");
+  } catch (err) {
+    recordVerdict(name, "RED", err instanceof Error ? err.message : String(err));
+    throw err;
+  } finally {
+    f.models.a.releaseChunks();
+    setChatTaskProgressPublisher(null);
+    await f.cleanup();
+  }
+}
+
+test('TN-TB364-A2-FAILED-PERSIST', { timeout: 120_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A2-FAILED-PERSIST")) return;
+  await tn364Cell("TN-TB364-A2-FAILED-PERSIST", async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const key = "tb364-a2-key-0001";
+    const text = "TN-TB364 A2 deploy the runbook";
+    await f.userSession.sendMessage({ content: text });
+    await waitFor("A2 user row stored", async () => (await tnFreshText(f.t1)).includes("deploy the runbook"), 20_000);
+    const cred = "sk" + "-" + TN364_SK_BODY;
+    const failure = classifyRunFailure({
+      engineText: "litellm upstream 503 credential " + cred + " rejected, no fallback model group",
+      status: 503,
+    });
+    assert.ok(!failure.technical.includes(TN364_SK_BODY), "precondition: classifyRunFailure redacts the credential");
+    await persistRunOutcomeMarker(tn364Session(f), {
+      resourceId: tn364ResourceId(f),
+      threadId: f.t1,
+      clientMessageId: key,
+      text,
+      ok: false,
+      failure,
+      newId: () => "tb364-a2-marker-" + tn364Rnd(),
+    });
+    await waitFor("A2 failed marker in PG", async () => /"tb364State"\s*:\s*"failed"/.test(await tnFreshText(f.t1)), 20_000);
+    const blob = await tnFreshText(f.t1);
+    assert.ok(!blob.includes(TN364_SK_BODY), "A26: the raw credential never reaches real PG storage");
+    assert.ok(blob.includes("tb364Key"), "A2: the marker key is a fact of storage");
+    const users = await tn364UserItems(f.t1);
+    const item = users.find((i) => i.text === text);
+    assert.ok(item, "fresh reader renders the failed user item (R2 writable + readable)");
+    assert.equal(item!["delivery"], "failed");
+    assert.equal(item!["clientMessageId"], key);
+    const bag = item!["failure"] as { technical?: string; fromServer?: boolean; friendly?: { title?: string } } | undefined;
+    assert.ok(bag, "failure bag set");
+    assert.ok(bag!.technical && !bag!.technical!.includes(TN364_SK_BODY), "A26: failure.technical is clean");
+    assert.equal(bag!.fromServer, true);
+    assert.ok(bag!.friendly && bag!.friendly!.title!.length > 0, "A24: friendly copy present");
+    const keyed = (await tnFreshMessages(f.t1)).filter((m) => m.includes("tb364Key") && m.includes(key));
+    assert.equal(keyed.length, 1, "A2/A3: the marker write is a same-id rewrite — exactly ONE keyed user row");
+    assert.ok(keyed[0]!.includes("deploy the runbook"), "A2: the rewrite keeps the original user text in its text part");
+  });
+});
+
+test('TN-TB364-A7-KEY-RACE', { timeout: 120_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A7-KEY-RACE")) return;
+  await tn364Cell("TN-TB364-A7-KEY-RACE", async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const resourceId = tn364ResourceId(f);
+    const session = tn364Session(f);
+    // Route-level single-run guarantee (A7(g), M6/M34): the claim is synchronous — two
+    // concurrent identical sends, exactly one wins; release re-arms it.
+    const c1 = claimAguiRun(f.userSession as unknown as object, resourceId, f.t1);
+    assert.ok(c1, "first claim wins");
+    const c2 = claimAguiRun(f.userSession as unknown as object, resourceId, f.t1);
+    assert.equal(c2, null, "A7(g): a concurrent identical claim is refused (no second run)");
+    c1!.release();
+    const c3 = claimAguiRun(f.userSession as unknown as object, resourceId, f.t1);
+    assert.ok(c3, "claim re-acquirable after release");
+    c3!.release();
+    // Storage-level race: three tabs persist the failed marker for the SAME key at once.
+    const key = "tb364-a7-key-0002";
+    const text = "TN-TB364 A7 double fire";
+    await f.userSession.sendMessage({ content: text });
+    await waitFor("A7 user row stored", async () => (await tnFreshText(f.t1)).includes("double fire"), 20_000);
+    const write = () =>
+      persistRunOutcomeMarker(session, {
+        resourceId,
+        threadId: f.t1,
+        clientMessageId: key,
+        text,
+        ok: false,
+        failure: classifyRunFailure({ engineText: "upstream 500 boom", status: 500 }),
+        newId: () => "tb364-a7-" + Math.random().toString(36).slice(2, 8),
+      });
+    await Promise.all([write(), write(), write()]);
+    await waitFor("A7 failed marker", async () => /"tb364State"\s*:\s*"failed"/.test(await tnFreshText(f.t1)), 20_000);
+    const keyed = (await tnFreshMessages(f.t1)).filter((m) => m.includes("tb364Key") && m.includes(key));
+    assert.equal(keyed.length, 1, "A7(g)/M5: concurrent same-key marker writes collapse to ONE keyed row");
+    const users = await tn364UserItems(f.t1);
+    const item = users.find((i) => i.clientMessageId === key);
+    assert.ok(item && item["delivery"] === "failed", "fresh reader shows the single failed item");
+  });
+});
+
+test('TN-TB364-A12-ORDER', { timeout: 150_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A12-ORDER")) return;
+  await tn364Cell("TN-TB364-A12-ORDER", async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const resourceId = tn364ResourceId(f);
+    const session = tn364Session(f);
+    const m1 = "TN-TB364 A12 first message";
+    const m2 = "TN-TB364 A12 second message";
+    const m3 = "TN-TB364 A12 third message";
+    const tb364A12k1 = "tb364-a12-k1-" + tn364Rnd();
+    const tb364A12k2 = "tb364-a12-k2-" + tn364Rnd();
+    const tb364A12k3 = "tb364-a12-k3-" + tn364Rnd();
+    await f.userSession.sendMessage({ content: m1 });
+    await waitFor("A12 user row", async () => (await tnFreshText(f.t1)).includes("first message"), 20_000);
+    await persistRunOutcomeMarker(session, {
+      resourceId,
+      threadId: f.t1,
+      clientMessageId: (tb364A12k1),
+      text: m1,
+      ok: false,
+      failure: classifyRunFailure({ engineText: "upstream 502 bad gateway", status: 502 }),
+      newId: () => "tb364-a12-m1-" + tn364Rnd(),
+    });
+    await tn364Sleep(1100);
+    await persistQueueMarkerRow(session, {
+      resourceId,
+      threadId: f.t1,
+      clientMessageId: (tb364A12k2),
+      text: m2,
+      newId: () => "tb364-a12-q2-" + tn364Rnd(),
+    });
+    await tn364Sleep(1100);
+    await persistQueueMarkerRow(session, {
+      resourceId,
+      threadId: f.t1,
+      clientMessageId: (tb364A12k3),
+      text: m3,
+      newId: () => "tb364-a12-q3-" + tn364Rnd(),
+    });
+    await waitFor("A12 waiting rows", async () => /"tb364State"\s*:\s*"waiting"/.test(await tnFreshText(f.t1)), 20_000);
+    await tn364Sleep(1100);
+    const users = await tn364UserItems(f.t1);
+    assert.deepEqual(users.map((i) => i.text), [m1, m2, m3], "A12/M44: fresh reader renders strict send order");
+    assert.deepEqual(users.map((i) => i["delivery"]), ["failed", "waiting", "waiting"]);
+    const keys = users.map((i) => i.clientMessageId);
+    assert.equal(new Set(keys).size, 3, "A12(b): three distinct keys survive");
+    // A12(c): waiting rows are not role user — the model-context path can never feed them.
+    const raw2 = (await tnFreshMessages(f.t1)).filter((m) => m.includes((tb364A12k2)));
+    assert.ok(raw2.length >= 1, "A12: waiting row persisted server-side during the busy turn");
+    for (const raw of raw2) {
+      assert.ok(raw.includes("tb364-queue") && raw.includes("tb364Key"), "A12/M42: the queued follow-up is a marker-tagged signal row");
+      assert.ok(!raw.includes("\"text\":\"" + m2), "A12/M42: the queued text never sits in a prompt-bound text part");
+    }
+  });
+});
+
+test('TN-TB364-A23-CAP-PERSIST', { timeout: 120_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A23-CAP-PERSIST")) return;
+  await tn364Cell("TN-TB364-A23-CAP-PERSIST", async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const resourceId = tn364ResourceId(f);
+    const session = tn364Session(f);
+    const key = "tb364-a23-key-0003";
+    const text = "TN-TB364 A23 capped retry";
+    await f.userSession.sendMessage({ content: text });
+    await waitFor("A23 user row", async () => (await tnFreshText(f.t1)).includes("capped retry"), 20_000);
+    const failure = classifyRunFailure({ engineText: "upstream 502 bad gateway", status: 502 });
+    const failAgain = () =>
+      persistRunOutcomeMarker(session, {
+        resourceId,
+        threadId: f.t1,
+        clientMessageId: key,
+        text,
+        ok: false,
+        failure,
+        newId: () => "tb364-a23-marker-" + tn364Rnd(),
+      });
+    await failAgain();
+    await failAgain();
+    await waitFor("A23 attempts=2 in PG", async () => /"tb364Attempts"\s*:\s*2\b/.test(await tnFreshText(f.t1)), 20_000);
+    let users = await tn364UserItems(f.t1);
+    let item = users.find((i) => i.clientMessageId === key);
+    assert.ok(item, "A23: failed item visible to a fresh reader");
+    assert.equal(item!["attempts"], 2, "A23/M47: retry counter persisted across heartbeats");
+    assert.equal(item!["delivery"], "failed");
+    // A23(b): the STORED counter is the fact the client uses to enforce AUTO_RETRY_CAP=3
+    // (agent-chat-client.ts). The server keeps incrementing; the counter must survive a
+    // reload, or a cleared client would reset the cap.
+    await failAgain();
+    await waitFor("A23 attempts=3 in PG", async () => /"tb364Attempts"\s*:\s*3\b/.test(await tnFreshText(f.t1)), 20_000);
+    await failAgain();
+    const blob = await tnFreshText(f.t1);
+    assert.ok(/"tb364Attempts"\s*:\s*4\b/.test(blob), "A23(b): the counter past the client cap is still recorded verbatim");
+    // A23(c): a success clears the failure but keeps the counter fact.
+    await persistRunOutcomeMarker(session, {
+      resourceId,
+      threadId: f.t1,
+      clientMessageId: key,
+      text,
+      ok: true,
+      newId: () => "tb364-a23-marker-" + tn364Rnd(),
+    });
+    await waitFor("A23 sent state", async () => /"tb364State"\s*:\s*"sent"/.test(await tnFreshText(f.t1)), 20_000);
+    users = await tn364UserItems(f.t1);
+    item = users.find((i) => i.clientMessageId === key);
+    assert.ok(item && item!["delivery"] === "delivered", "A23: success clears the failed chip");
+    assert.ok(
+      /"tb364Attempts"\s*:\s*4\b/.test(await tnFreshText(f.t1)),
+      "A23: the persisted attempts counter survives the sent transition in storage",
+    );
+  });
+});
+
+test('TN-TB364-A28-QUEUE-PERSIST', { timeout: 120_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A28-QUEUE-PERSIST")) return;
+  await tn364Cell("TN-TB364-A28-QUEUE-PERSIST", async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const resourceId = tn364ResourceId(f);
+    const session = tn364Session(f);
+    const m2 = "TN-TB364 A28 queued follow-up two";
+    const m3 = "TN-TB364 A28 queued follow-up three";
+    await persistQueueMarkerRow(session, {
+      resourceId, threadId: f.t1, clientMessageId: "tb364-a28-k2", text: m2, newId: () => "tb364-a28-q2-" + tn364Rnd(),
+    });
+    await tn364Sleep(1100);
+    await persistQueueMarkerRow(session, {
+      resourceId, threadId: f.t1, clientMessageId: "tb364-a28-k3", text: m3, newId: () => "tb364-a28-q3-" + tn364Rnd(),
+    });
+    await waitFor("A28 waiting rows in PG", async () => (await tnFreshText(f.t1)).includes("tb364-a28-k3"), 20_000);
+    await tn364Sleep(1100);
+    const users = await tn364UserItems(f.t1);
+    assert.deepEqual(users.map((i) => i["delivery"]), ["waiting", "waiting"], "A28/M41: fresh reader sees both queued rows as waiting");
+    assert.deepEqual(users.map((i) => i.text), [m2, m3], "A28: original texts survive the server-side persist");
+    assert.deepEqual(users.map((i) => i.clientMessageId), ["tb364-a28-k2", "tb364-a28-k3"]);
+    // Storage contract: the queued row carries an EMPTY text part; the human text lives
+    // only in the marker bag (this is what keeps it out of every model context).
+    const row = await tn364Row(f, "tb364-a28-k2");
+    assert.ok(row, "A28: the waiting row is a real stored row");
+    const content = row!["content"] as { parts?: Array<{ text?: string }>; metadata?: Record<string, unknown> };
+    assert.equal(content!.parts?.[0]?.text, "", "A28: queued row ships an empty text part");
+    const meta = (content!["metadata"] ?? {}) as Record<string, unknown>;
+    const sig = meta.signal as { attributes?: Record<string, unknown> } | undefined;
+    const bag = ((meta.tb364 as Record<string, unknown> | undefined) ?? (sig ? sig.attributes : undefined) ?? meta) as Record<string, unknown>;
+    assert.equal(bag.tb364Text, m2, "A28: original text lives in the marker bag");
+    assert.equal(bag.tb364State, "waiting");
+  });
+});
+
+test('TN-TB364-A30-RETRY-BUSY-NOTICE', { timeout: 150_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A30-RETRY-BUSY-NOTICE")) return;
+  await bridgeReset();
+  await bridgeStart();
+  const f = await buildFixture({ seedPin: "t2", holdUser: true });
+  let held: Promise<unknown> | undefined;
+  try {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    // A retry-class turn occupies the thread (the retry path re-enters with the same
+    // clientMessageId; the claim machinery above pins single-run). Notices that arrive
+    // while it is busy must be HELD + persisted, never injected into its model input,
+    // and delivered exactly once after it settles.
+    held = f.userSession.sendMessage({ content: "TN-HOLD-USER A30 busy retry turn" });
+    await waitFor("A30 busy turn entered", async () => f.models.a.callLog.some((c) => c.identity === "user"), 15_000);
+    await waitFor("A30 run id", async () => !!f.userSession.getCurrentRunId(), 15_000);
+    await publishProgress(progressEvent(f, { stage: "started", status: "running", runId: "a30-tool-run-b" }));
+    await waitFor("A30 started row during busy", async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, "started") >= 1, 15_000);
+    await new Promise((r) => setTimeout(r, 1100));
+    await publishProgress(
+      progressEvent(f, { stage: "waiting_on_user", status: "succeeded", detail: "ask: approve the retry", source: "tool", runId: "a30-tool-run" }),
+    );
+    await waitFor("A30 ask row during busy", async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, "waiting_on_user") >= 1, 15_000);
+    const busyCall = f.models.a.callLog.find((c) => c.identity === "user");
+    assert.ok(busyCall, "A30: busy turn entered the model");
+    assert.ok(!busyCall.blob.includes("is waiting on the human"), "A30: notice NOT injected into the busy model input");
+    assert.ok(!busyCall.blob.includes("approve the retry"), "A30: ask detail NOT injected into the busy model input");
+    assert.equal(f.models.a.callLog.filter((c) => c.notice).length, 0, "A30: zero notice model calls while busy");
+    f.models.a.releaseChunks();
+    await held;
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.equal(countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, "waiting_on_user"), 1, "A30: ask delivered exactly once after settle");
+    const notices = tb363Notices(await tb363Items(f.t1));
+    assert.ok(notices.length >= 1, "A30: the held notice renders to the human after settle");
+    assert.equal(f.models.a.callLog.filter((c) => c.notice).length, 0, "A30: still zero notice model wakes after settle");
+    recordVerdict("TN-TB364-A30-RETRY-BUSY-NOTICE", "GREEN");
+  } catch (err) {
+    recordVerdict("TN-TB364-A30-RETRY-BUSY-NOTICE", "RED", err instanceof Error ? err.message : String(err));
+    throw err;
+  } finally {
+    f.models.a.releaseChunks();
+    setChatTaskProgressPublisher(null);
+    await f.cleanup();
+  }
+});
+
+test('TN-TB364-A35-DISCARD-CONTEXT', { timeout: 150_000 }, async (t) => {
+  if (await skipIfIncompatible(t, "TN-TB364-A35-DISCARD-CONTEXT")) return;
+  await tn364Cell("TN-TB364-A35-DISCARD-CONTEXT", async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const resourceId = tn364ResourceId(f);
+    const session = tn364Session(f);
+    const key = "tb364-a35-key-0035";
+    const text = "TN-TB364 A35 the secret ingredient is saffron123";
+    await f.userSession.sendMessage({ content: text });
+    await waitFor("A35 user row", async () => (await tnFreshText(f.t1)).includes("saffron123"), 20_000);
+    // Real flow: the send failed, its marker is stored, and only THEN the human discards it.
+    await persistRunOutcomeMarker(session, {
+      resourceId,
+      threadId: f.t1,
+      clientMessageId: key,
+      text,
+      ok: false,
+      failure: classifyRunFailure({ engineText: "upstream 502 boom", status: 502 }),
+      newId: () => "tb364-a35-f-" + tn364Rnd(),
+    });
+    await waitFor("A35 failed state", async () => /"tb364State"\s*:\s*"failed"/.test(await tnFreshText(f.t1)), 20_000);
+    await persistDiscardMarker(session, {
+      resourceId,
+      threadId: f.t1,
+      clientMessageId: key,
+      newId: () => "tb364-a35-discard-" + tn364Rnd(),
+    });
+    await waitFor("A35 discarded state", async () => /"tb364State"\s*:\s*"discarded"/.test(await tnFreshText(f.t1)), 20_000);
+    const blob = await tnFreshText(f.t1);
+    assert.ok(blob.includes(DISCARDED_PLACEHOLDER_TEXT), "A35: the stored row now carries the placeholder");
+    const users = await tn364UserItems(f.t1);
+    const item = users.find((i) => i.clientMessageId === key);
+    assert.ok(item && item!["delivery"] === "discarded", "A35/M51: fresh reader renders the discarded chip");
+    // A35(c)/M50: a LATER model call must not see the discarded text — only the placeholder.
+    const before = f.models.a.callLog.length;
+    await f.userSession.sendMessage({ content: "TN-TB364 A35 what was the ingredient?" });
+    const call = f.models.a.callLog.slice(before).find((c) => !c.notice && c.blob.includes("what was the ingredient"));
+    assert.ok(call, "A35: second turn reached the model");
+    assert.ok(
+      !call!.blob.includes("\"text\":\"TN-TB364 A35 the secret ingredient"),
+      "A35/M50: the discarded text never sits in a prompt-bound text part of a later call",
+    );
+    assert.ok(call!.blob.includes("not sent"), "A35: the model sees the placeholder in its place");
+    assert.ok(await isKeyDiscarded(session, f.t1, key), "A35: the discarded key is durably marked (replay-proof)");
+  });
+});
+
 test('TN-TEARDOWN'
 , { timeout: 30_000 }, async (t) => {
   if (await skipIfIncompatible(t, 'TN-TEARDOWN')) {
@@ -1430,6 +1842,7 @@ test('TN-TEARDOWN'
     return;
   }
   const admin = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+  admin.on('error', (err: unknown) => tnTrace('probe-numpat:error', { err: String(err) }));
   const numpat = async () => Number(await admin.call('PUBSUB', 'NUMPAT'));
   const clientCount = async () =>
     String(await admin.call('CLIENT', 'LIST'))
