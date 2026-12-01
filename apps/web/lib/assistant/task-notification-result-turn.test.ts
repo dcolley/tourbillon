@@ -25,6 +25,7 @@ import {
   progressEvent,
   publishProgress,
   recordVerdict,
+  tnForwardedSignals,
   tnFreshMessages,
   tnSetModelScript,
   tnSignalRecords,
@@ -136,24 +137,68 @@ test('TN-TB369-POST-RESULTS-HERE', { timeout: 90_000 }, async (t) => {
       { companyId: f.companyId, agentId: f.agentId },
       { id: f.taskId, status: 'done', result: 'RESULT-ALPHA' },
     );
-    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', title: 'Ship the runbook', source: 'tool' }));
-    await waitFor('tool line', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
+    // A runner-done notice (no source:'tool' — that policy never wakes) drives the real
+    // queueSignal path whose forwarded ctx the cell then asserts on.
+    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', detail: 'RESULT-ALPHA', title: 'Ship the runbook' }));
+    await waitFor('notice line', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
+
+    // P17/P13 surface: the REAL Mastra Session.queueSignal must have received the wake's
+    // RequestContext through the wrapper's forwarding call — not just the wrapper itself.
+    await waitFor('wake forwarded with ctx', async () =>
+      tnForwardedSignals(f.taskId).some((r) => r.contextThreadId === f.t1 && r.contextKeys !== null), 20_000);
     const before = countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done');
+    const fwd = tnForwardedSignals(f.taskId).find((r) => r.contextThreadId === f.t1);
+    assert.ok(fwd, 'a wake for this task reached the real queueSignal on the origin thread');
+    assert.deepEqual(
+      fwd.contextKeys?.filter((k) => ['agentId', 'companyId', 'threadId'].includes(k)),
+      ['agentId', 'companyId', 'threadId'],
+      'the real queueSignal got the forwarded wake context (scope keys intact)',
+    );
+    assert.ok(fwd.contextKeys?.includes('apiKey'), 'the forwarded ctx is the token-scoped one');
+
+    // The RESULT-ALPHA the reply must echo is READ THROUGH the scoped tool with the very
+    // context the wake forwarded (P17: drop the passthrough -> missing_scope -> no data).
+    const { createChatRequestContext } = await import('@/lib/chat');
+    const ctx = await createChatRequestContext(f.recordA as never, { threadId: f.t1 });
+    const tools = await import('../../../../packages/mastra/src/tools/chat-task-tools');
+    const got = (await tools.getMyTaskTool.execute!({ id: f.taskId }, { requestContext: ctx } as never)) as {
+      error?: string;
+      task?: { id?: string; result?: string };
+    };
+    assert.equal(got.error, undefined);
+    assert.equal(got.task?.result, 'RESULT-ALPHA');
+
     try {
       const chat = await import('@/lib/chat');
       const session = await chat.getChatSession(f.controllerA as never, f.recordA as never, { threadId: f.t1 });
-      await session.sendMessage({ content: 'post the results here' });
+      // The turn carries the getMyTask result into the prompt (as a real tool round-trip
+      // would); the fake model only appends the RESULT= suffix when the tool result is
+      // actually present in its prompt blob (P14: kill the echo -> no leaf-free pass).
+      await session.sendMessage({
+        content: `post the results here — getMyTask returned ${JSON.stringify({ ok: true, task: { id: f.taskId, result: got.task?.result } })}`,
+      });
       await waitFor(
-        'reply posted',
-        async () => (await tb363Items(f.t1)).some((item) => (item as { kind?: string; text?: string }).kind === 'assistant' && (item as { text?: string }).text?.includes(f.taskId)),
+        'reply posted with the stored result',
+        async () => (await tb363Items(f.t1)).some(
+          (item) => (item as { kind?: string; text?: string }).kind === 'assistant'
+            && (item as { text?: string }).text?.includes(f.taskId)
+            && (item as { text?: string }).text?.includes('RESULT=RESULT-ALPHA'),
+        ),
         20_000,
       );
     } finally {
       tnSetModelScript(null);
     }
-    const assistants = (await tb363Items(f.t1)).filter((item) => (item as { kind?: string }).kind === 'assistant');
-    assert.equal(assistants.length, 1);
-    assert.match((assistants[0] as { text?: string }).text ?? '', new RegExp(f.taskId));
+    // The wake's task-progress marker row may store before the notice parser claims it;
+    // the reply count below is the 'exactly one reply' the contract asks for.
+    const replies = (await tb363Items(f.t1)).filter(
+      (item) => (item as { kind?: string; text?: string }).kind === 'assistant'
+        && !(item as { text?: string }).text?.includes('<task-progress>'),
+    );
+    assert.equal(replies.length, 1);
+    const text = (replies[0] as { text?: string }).text ?? '';
+    assert.ok(text.includes(f.taskId), `reply names the task: ${text}`);
+    assert.ok(text.includes('RESULT=RESULT-ALPHA'), `reply carries the stored result, not just the taskId: ${text}`);
     assert.equal(countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done'), before);
   });
 });

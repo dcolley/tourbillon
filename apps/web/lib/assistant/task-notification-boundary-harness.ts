@@ -145,6 +145,7 @@ let bridgeMod: BridgeMod | null = null;
 let chatMod: ChatMod | null = null;
 let admin: Redis | null = null;
 let protoPatched = false;
+const forwardedLog: Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null }> = [];
 const signalLog: Array<{
   threadId: string;
   taskId: string | null;
@@ -473,6 +474,11 @@ async function openReader() {
   await store.init?.();
   readerStore = store;
   return store;
+}
+
+/** Entries per the REAL Session.queueSignal received (post-forwarding), for P13/P17 leaves. */
+export function tnForwardedSignals(taskId?: string): Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null }> {
+  return forwardedLog.filter((r) => taskId === undefined || r.taskId === taskId);
 }
 
 export async function tnFreshMessages(threadId: string): Promise<string[]> {
@@ -1085,6 +1091,11 @@ export async function buildFixture(opts: {
     const proto = Object.getPrototypeOf(userSession);
     const original = proto.queueSignal;
     if (typeof original !== 'function') throw new Error('TN harness: Session.prototype.queueSignal missing');
+    // TB-384 FIX2 (MUST-N killers P13/P14/P17): spy what the REAL Mastra queueSignal
+    // actually receives. A wrapper that captures the ctx but then drops queueOpts on the
+    // forwarding call must fail the TN leaves — so the assertion reads the arguments of
+    // the real call, not the wrapper's own pre-forwarding capture.
+    const realQueueSignal = original;
     proto.queueSignal = function tnQueueSignal(
       this: { thread?: { getId?: () => string } },
       signal: Record<string, unknown>,
@@ -1129,7 +1140,22 @@ export async function buildFixture(opts: {
       // With the secret present the full TN suite is 52/52 WITH this passthrough.
       return (async () => {
         if (hold) await hold;
-        return original.call(this, signal, queueOpts);
+        const attrs2 = (signal.attributes ?? {}) as Record<string, unknown>;
+        const fwdCtx = queueOpts?.requestContext;
+        let fwdKeys: string[] | null = null;
+        let fwdThreadId: string | null = null;
+        try {
+          if (typeof fwdCtx?.keys === 'function') fwdKeys = [...fwdCtx.keys()].map(String).sort();
+          if (typeof fwdCtx?.get === 'function') fwdThreadId = (fwdCtx.get('threadId') as string | undefined) ?? null;
+        } catch {
+          fwdKeys = null;
+        }
+        forwardedLog.push({
+          taskId: typeof attrs2.taskId === 'string' ? attrs2.taskId : null,
+          contextThreadId: fwdThreadId,
+          contextKeys: fwdKeys,
+        });
+        return realQueueSignal.call(this, signal, queueOpts);
       })();
     };
     protoPatched = true;
