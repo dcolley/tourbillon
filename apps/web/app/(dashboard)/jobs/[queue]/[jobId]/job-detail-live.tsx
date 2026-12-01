@@ -169,15 +169,14 @@ function HeartbeatRunSection({ run }: { run: HeartbeatRunSnapshot }) {
   return (
     <section className="border rounded-lg divide-y text-sm">
       <div className="p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Heartbeat run</h2>
-          <StatusBadge status={run.status} />
-        </div>
+        {/* #385: the run status moved to the page header (HeartbeatRunStatusLive in
+            heartbeat/[runId]/page.tsx) so it is visible on Observability too — do not
+            re-add a StatusBadge here or a "Run status" cell. */}
+        <h2 className="text-sm font-semibold">Heartbeat run</h2>
         <p className="font-mono text-xs text-muted-foreground mt-1 break-all">{run.id}</p>
       </div>
 
       <div className="grid grid-cols-2 gap-px bg-border">
-        <RunField label="Run status" value={run.status} />
         <RunField label="Wake source" value={run.invocationSource === 'task' ? 'Run Task' : run.invocationSource.replace(/_/g, ' ')} />
         <RunField label="Started" value={new Date(run.startedAt).toLocaleString()} />
         <RunField

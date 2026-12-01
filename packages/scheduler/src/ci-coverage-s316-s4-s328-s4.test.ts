@@ -199,6 +199,14 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         // PTTP-4 (#369): notice result DOM, and the production wake context key set.
         'components/assistant/agent-chat-notice-result-render.test.ts',
         'lib/assistant/task-progress-bridge-tb369.test.ts',
+        // TB-386 (Test PROVISIONAL HOLD): #385 heartbeat header badge suite pinned for
+        // CI-run kills (MUST-1/2/3/4/6/7), the S1 Overview non-duplication pin, and the
+        // #106 board-guarded live-route cells for the security kills (MUST-5).
+        'lib/heartbeat-status-badge.test.ts',
+        'lib/heartbeat-run-status-live.test.ts',
+        'lib/heartbeat-run-page-header.test.ts',
+        'lib/heartbeat-overview-nondup.test.ts',
+        'app/api/board-guarded-routes.test.ts',
       ]].sort(),
       'web harness suite is exactly these files — add/remove deliberately, in both places',
     );
