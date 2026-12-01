@@ -45,7 +45,7 @@ import {
   CHAT_TASK_ASK_PREFIX,
   CHAT_TASK_FAILURE_PREFIX,
 } from '@tourbillon/db';
-import { redactErrorText, redactThenClamp } from '@tourbillon/shared/redact-error';
+import { redactThenClamp } from '@tourbillon/shared/redact-error';
 import type {
   HeartbeatJobData,
   ResolvedTaskRunnerSettings,
