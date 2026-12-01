@@ -123,7 +123,7 @@ describe('agent-chat notice result render', () => {
     assert.match(html, /\[redacted\]/);
   });
   // ─── TB-384-FIX2 partial E: "Show full result" really expands ────────────────────────
-  const doneNotice = (id: string, taskId: string): AgentChatItem => ({
+  const doneNotice = (id: string, taskId: string): Extract<AgentChatItem, { kind: 'notice' }> => ({
     kind: 'notice',
     id,
     noticeKind: 'task-progress',

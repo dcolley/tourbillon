@@ -182,6 +182,7 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         // #373 hold: send-key / stopping pins, the live composer, the DM hook, and keystroke latency.
         'components/assistant/agent-chat-send-key.test.ts',
         'components/assistant/agent-chat-stopping-silent.test.ts',
+        'app/api/chat/tasks-result/route-result.test.ts',
         'components/assistant/agent-chat-composer-live.test.ts',
         'components/assistant/agent-dms-hook-identity.test.ts',
         'components/assistant/agent-chat-keystroke-latency.test.ts',

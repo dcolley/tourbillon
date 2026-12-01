@@ -5,7 +5,7 @@
  * Enforces committed file-list.txt / expected-cells.txt, actual TAP results, and
  * (when TN_REQUIRE_FIXED_CAPABLE=1) rejects capability-gated INCOMPAT verdicts.
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,7 +116,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(1);
   }
 
-  const outDir = process.env.TN_EVIDENCE_DIR;
+  // Fresh evidence dir per run: verdicts merge by name, so a stale directory would
+  // let a previous run's INCOMPAT/RED verdicts poison (or mask) this run's gate.
+  const outDir = process.env.TN_EVIDENCE_DIR ?? join(WEB_ROOT, '.tn-evidence');
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
   if (outDir) {
     mkdirSync(outDir, { recursive: true });
     writeFileSync(
@@ -141,7 +145,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const result = spawnSync('pnpm', ['exec', 'tsx', '--test', '--test-concurrency=1', '--test-reporter=tap', ...committedFiles], {
     cwd: WEB_ROOT,
     encoding: 'utf8',
-    env: process.env,
+    env: { ...process.env, TN_EVIDENCE_DIR: outDir },
     maxBuffer: 64 * 1024 * 1024,
   });
   const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;

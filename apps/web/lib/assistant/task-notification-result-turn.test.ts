@@ -46,6 +46,9 @@ after(async () => {
 });
 
 async function skipIfIncompatible(t: { name: string }, name: string): Promise<boolean> {
+  // The probe settles before the verdict is read: an unawaited probe would report a
+  // false INCOMPAT (and leak an unhandledRejection past the end of the file).
+  await prerequisitesReady;
   if (isFixedCapable()) return false;
   recordVerdict(name, INCOMPAT, capability.reason.join('; '));
   t; // keep signature
