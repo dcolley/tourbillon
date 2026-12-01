@@ -44,15 +44,17 @@ import {
   type ChatTaskScope,
 } from '@tourbillon/db';
 import { resolveTaskRunnerSettings, createTraceLogger, type CompanySettings } from '@tourbillon/shared';
+import { redactThenClamp } from '@tourbillon/shared/redact-error';
 import { z } from 'zod';
 import { extractToolRuntimeContext } from './api-client';
 import { getCurrentHeartbeatContext } from '../heartbeat-context';
 import { publishChatTaskProgress } from '../concierge-signal';
 import { toolDb } from './tool-db';
 
-/** Ids of the seven chat-task tools — used to keep them out of heartbeat/issue tool sets. */
+/** Ids of the chat-task tools — used to keep them out of heartbeat/issue tool sets. */
 export const CHAT_TASK_TOOL_IDS = [
   'listMyTasks',
+  'getMyTask',
   'addMyTask',
   'updateMyTask',
   'completeMyTask',
@@ -106,14 +108,26 @@ function statusCounts(tasks: ChatTask[]): string {
   return `${open.length} open (${bits.join(', ') || 'none'})`;
 }
 
-function row(task: ChatTask) {
+/** listMyTasks: a short summary. The full capped text is getMyTask only. */
+const LIST_RESULT_CAP = 300;
+
+function resultSummary(result: string | null | undefined): { result?: string; resultTruncated?: boolean } {
+  if (!result) return {};
+  if (result.length <= LIST_RESULT_CAP) return { result };
+  return { result: result.slice(0, LIST_RESULT_CAP), resultTruncated: true };
+}
+
+function row(task: ChatTask, full = false) {
   const ask = extractChatTaskNoteLine(task.notes, CHAT_TASK_ASK_PREFIX);
   const failure = extractChatTaskNoteLine(task.notes, CHAT_TASK_FAILURE_PREFIX);
+  const resultFields = full ? (task.result ? { result: task.result } : {}) : resultSummary(task.result);
   return {
     id: task.id,
     status: task.status,
     title: task.title,
     ...(task.notes ? { notes: task.notes } : {}),
+    // PTTP-4 (#369): list rows carry a ≤300 summary; getMyTask returns the capped column.
+    ...resultFields,
     // #340: the structured signals the concierge needs verbatim — `ask` = what the human must
     // supply; `failure` = an honest runner-failure park (present it as a FAILURE, never as a
     // question to the human).
@@ -170,6 +184,7 @@ function publishToolTransition(
   scope: ChatTaskScope,
   task: ChatTask,
   requestContext: unknown,
+  resultRaw?: string | null,
 ): void {
   if (task.status !== 'done' && task.status !== 'waiting_on_user') return;
   const run = extractToolRuntimeContext(requestContext).runId ?? null;
@@ -195,6 +210,11 @@ function publishToolTransition(
     source: 'tool',
     ...(task.status === 'waiting_on_user'
       ? { detail: extractChatTaskNoteLine(task.notes, CHAT_TASK_ASK_PREFIX) ?? undefined }
+      : {}),
+    // RB-4 (rev3): redact on the margined window, THEN cut to 300 — never slice the raw
+    // result first (a straddling secret must not leak its prefix). The note is not the result.
+    ...(task.status === 'done' && resultRaw?.trim()
+      ? { detail: redactThenClamp(resultRaw.trim(), 300) }
       : {}),
   });
 }
@@ -286,8 +306,27 @@ export const listMyTasksTool = createTool({
           : `${statusCounts(tasks)}${open.length === tasks.length ? '' : ' (includes tasks completed in the recent window)'}`,
       count: tasks.length,
       open: open.length,
-      tasks: tasks.map(row),
+      tasks: tasks.map((task) => row(task)),
     };
+  },
+});
+
+export const getMyTaskTool = createTool({
+  id: 'getMyTask',
+  description:
+    'Read ONE of YOUR private chat tasks by id, including its full stored result (capped), the ask, ' +
+    'and any runner failure line. Use it when the human asks you to post the results of a finished task. ' +
+    'Scope is this chat (your company and you). An id from another company or agent is task_not_found. ' +
+    'This is NOT a company issue — for those use getInbox.',
+  inputSchema: z.object({
+    id: z.string().min(1).describe('Chat task id (from listMyTasks).'),
+  }),
+  execute: async (inputData, { requestContext }) => {
+    const scope = chatTaskScope(requestContext);
+    if (!scope) return missingScope();
+    const task = await getChatTask(scope, { id: inputData.id }, toolDb());
+    if (!task) return notFound(inputData.id);
+    return { ok: true as const, task: row(task, true) };
   },
 });
 
@@ -475,7 +514,7 @@ async function runAddMyTask(
     ...(queue.reason
       ? { runTaskDisabled: true, runTaskDisabledReason: queue.reason }
       : {}),
-    tasks: added.map(row),
+    tasks: added.map((task) => row(task)),
   };
 }
 
@@ -636,11 +675,17 @@ export const updateMyTaskTool = createTool({
 export const completeMyTaskTool = createTool({
   id: 'completeMyTask',
   description:
-    'Mark one of YOUR chat tasks done by id — private chat list, NOT company issues — with an optional ' +
-    'one-line note (what you did / where the result lives). Use it as soon as a promised to-do is actually finished.',
+    'Mark one of YOUR chat tasks done by id — private chat list, NOT company issues. ' +
+    '`result` is the final output (stored on the task and announced). `note` is an optional one-line ' +
+    'history note and is not the result. Use it as soon as a promised to-do is actually finished.',
   inputSchema: z.object({
     id: z.string().min(1).describe('Chat task id (from listMyTasks).'),
-    note: z.string().max(2000).optional().describe('Optional note appended to the task notes.'),
+    note: z.string().max(2000).optional().describe('Optional note appended to the task notes. Not the result.'),
+    result: z
+      .string()
+      .max(100_000)
+      .optional()
+      .describe('Final output of the task. Stored (capped) and announced on the done notice. Not the note.'),
   }),
   execute: async (inputData, { requestContext }) => {
     const scope = chatTaskScope(requestContext);
@@ -649,7 +694,7 @@ export const completeMyTaskTool = createTool({
     const previous = await getChatTask(scope, { id: inputData.id }, toolDb());
     const updated = await setChatTaskStatus(
       scope,
-      { id: inputData.id, status: 'done', note: inputData.note },
+      { id: inputData.id, status: 'done', note: inputData.note, result: inputData.result },
       toolDb(),
     );
     if (!updated) return notFound(inputData.id);
@@ -666,7 +711,7 @@ export const completeMyTaskTool = createTool({
         ...(inputData.note ? { note: inputData.note } : {}),
       });
       // TB-363 (A11a): a tool-driven completion announces itself exactly once.
-      publishToolTransition(scope, updated, requestContext);
+      publishToolTransition(scope, updated, requestContext, inputData.result);
     }
     return { ok: true, message: `Task ${updated.id} → done.`, task: row(updated) };
   },
@@ -774,9 +819,10 @@ export const prioritizeMyTaskTool = createTool({
   },
 });
 
-/** The seven chat-task tools as one group (chat AgentController + Run Task wakes — see chat-controller.ts). */
+/** Chat-task tools as one group (chat AgentController + Run Task wakes — see chat-controller.ts). */
 export const CHAT_TASK_TOOLS = {
   listMyTasks: listMyTasksTool,
+  getMyTask: getMyTaskTool,
   addMyTask: addMyTaskTool,
   updateMyTask: updateMyTaskTool,
   completeMyTask: completeMyTaskTool,

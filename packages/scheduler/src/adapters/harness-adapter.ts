@@ -25,6 +25,20 @@ import {
   type CompanySettings,
 } from '@tourbillon/shared';
 import { driveSessionHeadless } from '../harness-session-drive';
+import { assistantTextFromControllerEvent } from '../task-result-text';
+
+/**
+ * PTTP-4: keep the latest assistant text from a harness controller event.
+ * `runWithHarness` calls this on every event; wake-runner-369 calls it directly (P25).
+ */
+export function rememberHarnessAssistantText(
+  text: string | undefined,
+  current: string | undefined,
+): string | undefined {
+  let assistantOutput = current;
+    if (text) assistantOutput = text;
+  return assistantOutput;
+}
 
 export interface HarnessRunContext {
   wake: HeartbeatJobData;
@@ -50,6 +64,8 @@ export interface HarnessRunResult {
    * wake-runner sanitizes + caps it before persisting to heartbeat_runs.errorText.
    */
   detail?: string;
+  /** PTTP-4 (#369): the assistant's final text, when a controller message carried one. */
+  outputText?: string;
 }
 
 /**
@@ -145,7 +161,9 @@ export async function runWithHarness(
     : null;
 
   let harnessRunIdWritten = false;
+  let assistantOutput: string | undefined;
   const onEvent = (event: AgentControllerEvent) => {
+    assistantOutput = rememberHarnessAssistantText(assistantTextFromControllerEvent(event), assistantOutput);
     const currentRunId = session.getCurrentRunId();
     if (currentRunId && !harnessRunIdWritten) {
       harnessRunIdWritten = true;
@@ -187,7 +205,13 @@ export async function runWithHarness(
     const resolvedTraceId =
       (isMastraTracingEnabled() ? session.run.getTraceId() : null) ?? traceId;
 
-    return { ...result, threadId, harnessRunId, traceId: resolvedTraceId };
+    return {
+      ...result,
+      threadId,
+      harnessRunId,
+      traceId: resolvedTraceId,
+      ...(assistantOutput ? { outputText: assistantOutput } : {}),
+    };
   } finally {
     // controller.destroy() only stops interval timers — it never destroys the
     // backing Agent's workspace nor the session's resolved workspace, so the

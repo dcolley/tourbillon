@@ -62,6 +62,11 @@ export function clearChatControllerCache(): void {
   cache.clear();
 }
 
+/** Drop persist-path Agents cached per agent id. The certification suite builds a new pair per fixture. */
+export function clearChatAgentCache(): void {
+  globalForChat.tourbillonChatAgents?.clear();
+}
+
 /**
  * Invalidate all cached chat controllers for a specific agent.
  * Called after agent model/provider settings change so the next chat uses fresh config.
@@ -328,6 +333,9 @@ export async function getChatSession(
   const resourceId =
     opts?.resourceId ??
     chatResourceId(agentRecord.companyId, chatContextFromTags(opts?.tags));
+  // Session context stays thread-less. Task wakes pass their own origin thread
+  // through taskWakeRequestContext; stamping the session thread here would mark
+  // tasks created after Clear chat with the previous thread (MUST-I).
   const requestContext = createChatRequestContext(agentRecord);
   const session = await controller.createSession({
     resourceId,

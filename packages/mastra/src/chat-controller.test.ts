@@ -191,7 +191,7 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
 
       // TASK-1: chat runs the heartbeat toolset PLUS the seven private chat-task list tools.
       // (The private list is chat-only — never company issues, never the heartbeat loop.)
-      const CHAT_TASK_TOOL_IDS = ['listMyTasks', 'addMyTask', 'updateMyTask', 'completeMyTask', 'cancelMyTask', 'pauseMyTask', 'prioritizeMyTask'];
+      const CHAT_TASK_TOOL_IDS = ['listMyTasks', 'getMyTask', 'addMyTask', 'updateMyTask', 'completeMyTask', 'cancelMyTask', 'pauseMyTask', 'prioritizeMyTask'];
       assert.equal(chatToolIds.size, heartbeatToolIds.size + CHAT_TASK_TOOL_IDS.length);
 
       // All heartbeat tools should be in chat
@@ -353,7 +353,7 @@ describe('#342 concierge tasks-vs-issues glossary', () => {
     // tool — the company search tool is `search`) turns this RED until it is fixed or the
     // name is genuinely added to the tool surface.
     const EXISTING = new Set([
-      'listMyTasks', 'addMyTask', 'updateMyTask', 'completeMyTask', 'cancelMyTask',
+      'listMyTasks', 'getMyTask', 'addMyTask', 'updateMyTask', 'completeMyTask', 'cancelMyTask',
       'pauseMyTask', 'prioritizeMyTask',
       'getInbox', 'getHeartbeatContext', 'getComments', 'updateIssue', 'createIssue',
       'createSubtask', 'getMessages', 'getSkill', 'listTools', 'getToolDetails',

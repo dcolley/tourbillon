@@ -186,6 +186,10 @@ export function useAgentChat({ agentId, threadId, tools, onRunEvent, onThreadOpe
   const clearError = useCallback(() => client?.clearError(), [client]);
   /** CHAT-PAGE-1: prepend the previous page of the transcript. */
   const loadPrevious = useCallback(() => client?.loadPrevious(), [client]);
+  // TB-384-FIX2 partial E: stable "Show full result" handler (transcript memo compares by identity).
+  const expandTaskResult = useCallback((taskId: string) => {
+    void client?.expandTaskResult(taskId);
+  }, [client]);
 
   return {
     phase,
@@ -202,5 +206,6 @@ export function useAgentChat({ agentId, threadId, tools, onRunEvent, onThreadOpe
     dismissWidget,
     clearError,
     loadPrevious,
+    expandTaskResult,
   };
 }

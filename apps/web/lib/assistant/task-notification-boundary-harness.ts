@@ -11,7 +11,7 @@
  *
  * Requires TN_DISPOSABLE=1 and disposable Postgres/Redis. This module does not migrate.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,7 +56,23 @@ export function persistVerdicts(): void {
     ? `${process.env.TN_EVIDENCE_DIR}/verdicts.json`
     : `${process.cwd()}/.tn-verdicts.json`;
   try {
-    writeFileSync(dest, JSON.stringify(cellVerdicts, null, 2));
+    // Multi-file runs spawn one child process per test file; merge by cell name so the
+    // last writer does not erase the other file's verdicts.
+    let merged: Array<{ name: string; verdict: string; detail?: string }> = [];
+    if (existsSync(dest)) {
+      try {
+        const prev = JSON.parse(readFileSync(dest, 'utf8'));
+        if (Array.isArray(prev)) merged = prev;
+      } catch {
+        merged = [];
+      }
+    }
+    for (const entry of cellVerdicts) {
+      const at = merged.findIndex((v) => v?.name === entry.name);
+      if (at >= 0) merged[at] = entry;
+      else merged.push(entry);
+    }
+    writeFileSync(dest, JSON.stringify(merged, null, 2));
   } catch {
     /* evidence directory may be absent on isolated child runs */
   }
@@ -129,7 +145,18 @@ let bridgeMod: BridgeMod | null = null;
 let chatMod: ChatMod | null = null;
 let admin: Redis | null = null;
 let protoPatched = false;
-const signalLog: Array<{ threadId: string; taskId: string | null; stage: string | null; tagName: string | null; at: string }> = [];
+const forwardedLog: Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null; requestContext?: { get?: (k: string) => unknown; keys?: () => Iterable<string> } | null }> = [];
+const signalLog: Array<{
+  threadId: string;
+  taskId: string | null;
+  stage: string | null;
+  tagName: string | null;
+  at: string;
+  contextThreadId?: string | null;
+  contextAgentId?: string | null;
+  contextCompanyId?: string | null;
+  contextKeys?: string[] | null;
+}> = [];
 let queueHold: Promise<void> | null = null;
 
 export async function probeCapabilities(): Promise<CapabilityReport> {
@@ -285,6 +312,11 @@ export function tnSetQueueHold(gate: Promise<void> | null): void {
   queueHold = gate;
 }
 
+// TB-384 FIX2 (MUST-N): the TN process must never depend on the caller exporting a token
+// secret — its absence made createChatRequestContext abort every cell (see tnQueueSignal
+// root-cause note). Pin a CI-only default unless the environment already provides one.
+process.env.TOURBILLON_AGENT_TOKEN_SECRET ??= 'tn-ci-agent-token-secret-0123456789abcdef';
+
 /** True only while TN-DRAIN-TIMEOUT (or similar) has injected a queueSignal hold. */
 export function tnQueueHoldActive(): boolean {
   return queueHold != null;
@@ -310,6 +342,46 @@ function lastUserRoleText(prompt: unknown): string | null {
     if (msg && msg.role === "user") return collectPromptText(msg);
   }
   return null;
+}
+
+/** PTTP-4: script the fake model to emit a tool call, then answer from the tool result. */
+let modelScript: 'list-and-get' | 'get-one' | null = null;
+// MUST-N opt-in: ONLY the two dedicated woken cells (they set the script before the
+// wake) may use the last-user-role id fallback below. Gating on this flag kept the
+// committed boundary cells byte-identical to HEAD (an ungated fallback regressed
+// TN-TB369-N3-RESULT-KEPT: its prompt is colon-less and the text was pinned).
+let wakeIdFallbackArmed = false;
+export function tnSetModelScript(script: 'list-and-get' | 'get-one' | null): void {
+  modelScript = script;
+  wakeIdFallbackArmed = script !== null;
+}
+
+function scriptedChunks(script: 'list-and-get' | 'get-one', blob: string, taskId: string): Array<Record<string, unknown>> | null {
+  // Progress is detected by OUR tool-call ids appearing in the prompt (each executed
+  // round adds its result under the same callId), NOT by '"ok":true' — the chat-task
+  // tools return {tasks:[…]}/{task:{…}} shapes without an ok key, so an ok-counter kept
+  // the list-and-get script stuck on listMyTasks and the woken echo never landed.
+  const hasList = blob.includes('tn-listMyTasks');
+  const hasGet = blob.includes('tn-getMyTask');
+  if (blob.includes('missing_scope') || blob.includes('task_not_found')) return null;
+  if (script === 'get-one') {
+    if (hasGet) return null;
+    return toolChunks('getMyTask', { id: taskId });
+  }
+  if (!hasList) return toolChunks('listMyTasks', {});
+  if (!hasGet) return toolChunks('getMyTask', { id: taskId });
+  return null;
+}
+
+function toolChunks(toolName: string, args: unknown): Array<Record<string, unknown>> {
+  const toolCallId = `tn-${toolName}`;
+  const input = JSON.stringify(args);
+  return [
+    { type: 'tool-input-start', id: toolCallId, toolName },
+    { type: 'tool-input-delta', id: toolCallId, delta: input },
+    { type: 'tool-input-end', id: toolCallId },
+    { type: 'tool-call', toolCallId, toolName, input },
+  ];
 }
 
 function makeModel(holdUser: boolean) {
@@ -339,7 +411,26 @@ function makeModel(holdUser: boolean) {
         : !blob.includes('TN-HOLD-USER') && blob.includes('<task-progress');
       const holdThis = holdUser && !notice && (lastUser ?? blob).includes('TN-HOLD-USER') && userHolds === 0;
       if (holdThis) userHolds += 1;
-      const taskId = /"taskId"\s*:\s*"([^"]+)"/.exec(blob)?.[1] ?? 'unknown-task';
+      // MUST-N: byte-identical to HEAD when the whole-blob colon form resolves (ordinary
+      // turns). The last-user-role fallback applies ONLY for the woken result turn — a
+      // <task-progress ... hasResult="1" ...> line whose prompt has no resolvable colon
+      // id (HEAD's 'unknown-task' — where the woken tool round asked for a task that does
+      // not exist and the echo never landed). Whole-blob attribute/flat forms regressed
+      // 14 boundary cells (chat-task skill INSTRUCTIONS example markup poisons the first
+      // match), so they stay out entirely.
+      const taskIdColon = /"taskId"\s*:\s*"([^"]+)"/.exec(blob)?.[1];
+      const taskId =
+        taskIdColon ??
+        (wakeIdFallbackArmed && (lastUser ?? '').includes('<task-progress') && /hasResult=\\*"1\\*"/.test(lastUser ?? '')
+          ? (() => {
+              const lf = (lastUser ?? '').replace(/\\+/g, '');
+              return (
+                /taskId="([^"\\\s]+)"/.exec(lf)?.[1] ??
+                /"taskId"\s*:\s*"([^"]+)"/.exec(lf)?.[1] ??
+                'unknown-task'
+              );
+            })()
+          : 'unknown-task');
       const stage = /"stage"\s*:\s*"([^"]+)"/.exec(blob)?.[1] ?? 'done';
       callLog.push({ identity: notice ? 'notice' : 'user', notice, at: new Date().toISOString(), blob: blob.slice(0, 20000) });
       entries += 1;
@@ -350,23 +441,58 @@ function makeModel(holdUser: boolean) {
           });
         }
       }
-      const text = notice
-        ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
-        : holdThis
-          ? HELD_MARKER
-          : blob.includes('TN-BYSTANDER')
-            ? BYSTANDER_MARKER
-            : USER_MARKER;
+      const askedForResult = (lastUser ?? blob).includes('post the results here');
+      // TB-384 FIX2 (MUST-N): an active script runs its tool calls even for the post-the-
+      // results turn (it returns null once the tool result is in the prompt or the tools
+      // refused with missing_scope/task_not_found — then the askedForResult text lands).
+      const scripted = modelScript ? scriptedChunks(modelScript, blob, taskId) : null;
+      const postedId = /tn-task-[a-z0-9-]+/.exec(blob)?.[0] ?? taskId;
+      // TB-384 FIX2 (MUST-N): the posted reply ECHOES the getMyTask result found in this
+      // model call's prompt (i.e. the tool result the woken turn actually received). A
+      // missing scope makes the tool return missing_scope instead -> no RESULT= suffix.
+      const toolResultEcho =
+        /"result":"([^"\\]{1,64})"/.exec(blob)?.[1] ?? /result\\":\\"([^"\\]{1,64})/.exec(blob)?.[1];
+      // TB-384 MUST-N: the woken notice turn may run its OWN scripted tool round; when
+      // the tool result is in THIS model call's prompt (i.e. produced by the woken run's
+      // own tool execution under the forwarded context), the notice turn answers with the
+      // echo instead of the plain visible line. No scope -> missing_scope -> no echo.
+      // Woken-run echo must be checked BEFORE the notice classification: after the tool
+      // round the last user-role text is no longer the <task-progress> line, yet OUR
+      // getMyTask callId in THIS prompt (the tool having executed under the forwarded
+      // context) plus a real result value proves the woken run read the result itself.
+      const wokenEcho = modelScript && blob.includes('tn-getMyTask') && toolResultEcho
+        ? `posted result for ${postedId} RESULT=${toolResultEcho}`
+        : null;
+      const text = scripted
+        ? ''
+        : askedForResult
+          ? `posted result for ${postedId}${toolResultEcho ? ` RESULT=${toolResultEcho}` : ''}`
+          : wokenEcho ?? (notice
+            ? `${NOTICE_MARKER} ${taskId} ${stage} <task-progress>`
+            : holdThis
+              ? HELD_MARKER
+              : blob.includes('TN-BYSTANDER')
+                ? BYSTANDER_MARKER
+                : modelScript && blob.includes(taskId)
+                  ? `posted result for ${taskId}`
+                  : USER_MARKER);
       const id = 'tn-stream';
-      return {
-        stream: simulateReadableStream({
-          chunks: [
+      const chunks = scripted
+        ? [
+            { type: 'stream-start', warnings: [] },
+            ...scripted,
+            { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]
+        : [
             { type: 'stream-start', warnings: [] },
             { type: 'text-start', id },
             { type: 'text-delta', id, delta: text },
             { type: 'text-end', id },
             { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
-          ],
+          ];
+      return {
+        stream: simulateReadableStream({
+          chunks,
           chunkDelayInMs: 0,
         }),
         rawCall: { rawPrompt: null, rawSettings: {} },
@@ -388,6 +514,11 @@ async function openReader() {
   await store.init?.();
   readerStore = store;
   return store;
+}
+
+/** Entries per the REAL Session.queueSignal received (post-forwarding), for P13/P17 leaves. */
+export function tnForwardedSignals(taskId?: string): Array<{ taskId: string | null; contextThreadId: string | null; contextKeys: string[] | null; requestContext?: { get?: (k: string) => unknown; keys?: () => Iterable<string> } | null }> {
+  return forwardedLog.filter((r) => taskId === undefined || r.taskId === taskId);
 }
 
 export async function tnFreshMessages(threadId: string): Promise<string[]> {
@@ -749,7 +880,10 @@ export async function publishProgress(event: Record<string, unknown>): Promise<v
   tnTrace('publishProgress:emitted');
 }
 
-export async function invokeDefaultPoller(event: Record<string, unknown>): Promise<{ runId?: string; polled: number; started: number }> {
+export async function invokeDefaultPoller(
+  event: Record<string, unknown>,
+  opts?: { outputText?: string; realPersist?: boolean },
+): Promise<{ runId?: string; polled: number; started: number }> {
   const href = new URL('../../../../packages/scheduler/src/task-runner.ts', import.meta.url).href;
   const importer = new Function('specifier', 'return import(specifier)') as (s: string) => Promise<Record<string, unknown>>;
   const mod = await importer(href);
@@ -792,14 +926,22 @@ export async function invokeDefaultPoller(event: Record<string, unknown>): Promi
       },
     ],
     countActiveRuns: async () => ({ total: 0, task: 0 }),
-    claim: async (claimedTaskId: string, runId: string) => {
-      claimOutcomeLog.push({ key: claimedTaskId, outcome: true, detail: `poller:${runId}`, at: new Date().toISOString() });
-      return true;
-    },
-    startWake: async (job: { runId?: string }) => ({ runId: job.runId ?? 'tn-poller-run', status: 'succeeded' }),
-    settle: async () => undefined,
+    ...(opts?.realPersist
+      ? {}
+      : {
+          claim: async (claimedTaskId: string, runId: string) => {
+            claimOutcomeLog.push({ key: claimedTaskId, outcome: true, detail: `poller:${runId}`, at: new Date().toISOString() });
+            return true;
+          },
+          settle: async () => undefined,
+          readTaskState: async () => ({ status: 'done', notes: null }),
+        }),
+    startWake: async (job: { runId?: string }) => ({
+      runId: job.runId ?? 'tn-poller-run',
+      status: 'succeeded' as const,
+      ...(opts?.outputText ? { outputText: opts.outputText } : {}),
+    }),
     logActivity: async () => undefined,
-    readTaskState: async () => ({ status: 'done', notes: null }),
   };
   const summary = (await (ns.pollTaskRunner as (d: unknown, o?: unknown) => Promise<{
     polled: number;
@@ -941,6 +1083,12 @@ export async function buildFixture(opts: {
       : []),
   ];
 
+  const mem = process.memoryUsage();
+  tnTrace('fixture:memory', {
+    rss: mem.rss,
+    heapUsed: mem.heapUsed,
+    external: mem.external,
+  });
   const rows = await db.select().from(agents);
   const recordA = rows.find((r) => r.id === agentId)!;
   const recordB = rows.find((r) => r.id === agentIdB)!;
@@ -983,19 +1131,82 @@ export async function buildFixture(opts: {
     const proto = Object.getPrototypeOf(userSession);
     const original = proto.queueSignal;
     if (typeof original !== 'function') throw new Error('TN harness: Session.prototype.queueSignal missing');
-    proto.queueSignal = function tnQueueSignal(this: { thread?: { getId?: () => string } }, signal: Record<string, unknown>) {
+    // TB-384 FIX2 (MUST-N killers P13/P14/P17): spy what the REAL Mastra queueSignal
+    // actually receives. A wrapper that captures the ctx but then drops queueOpts on the
+    // forwarding call must fail the TN leaves — so the assertion reads the arguments of
+    // the real call, not the wrapper's own pre-forwarding capture.
+    // Spy the REAL method: forwardedLog is filled from the arguments the underlying
+    // Mastra queueSignal actually receives, so a wrapper that captures the ctx but
+    // drops queueOpts on the forwarding call cannot self-attest.
+    const realQueueSignal = function (this: { thread?: { getId?: () => string } },
+      signal: Record<string, unknown>,
+      queueOpts?: { requestContext?: { get?: (key: string) => unknown; keys?: () => Iterable<string> } },
+    ) {
+      const attrs2 = (signal?.attributes ?? {}) as Record<string, unknown>;
+      const fwdCtx = queueOpts?.requestContext;
+      let fwdKeys: string[] | null = null;
+      let fwdThreadId: string | null = null;
+      try {
+        if (typeof fwdCtx?.keys === 'function') fwdKeys = [...fwdCtx.keys()].map(String).sort();
+        if (typeof fwdCtx?.get === 'function') fwdThreadId = (fwdCtx.get('threadId') as string | undefined) ?? null;
+      } catch {
+        fwdKeys = null;
+      }
+      forwardedLog.push({
+        taskId: typeof attrs2.taskId === 'string' ? attrs2.taskId : null,
+        contextThreadId: fwdThreadId,
+        contextKeys: fwdKeys,
+        // TB-384 MUST-N: store the object the REAL queueSignal received — the TN cells
+        // run the tools through THIS object, not a rebuilt one.
+        requestContext: fwdCtx ?? null,
+      });
+      return original.call(this, signal, queueOpts);
+    };
+    proto.queueSignal = function tnQueueSignal(
+      this: { thread?: { getId?: () => string } },
+      signal: Record<string, unknown>,
+      queueOpts?: { requestContext?: { get?: (key: string) => unknown; keys?: () => Iterable<string> } },
+    ) {
       const attrs = (signal.attributes ?? {}) as Record<string, unknown>;
+      const ctx = queueOpts?.requestContext;
+      let contextThreadId: string | null = null;
+      let contextAgentId: string | null = null;
+      let contextCompanyId: string | null = null;
+      let contextKeys: string[] | null = null;
+      try {
+        if (typeof ctx?.get === 'function') {
+          contextThreadId = (ctx.get('threadId') as string | undefined) ?? null;
+          contextAgentId = (ctx.get('agentId') as string | undefined) ?? null;
+          contextCompanyId = (ctx.get('companyId') as string | undefined) ?? null;
+        }
+        if (typeof ctx?.keys === 'function') contextKeys = [...ctx.keys()].map(String).sort();
+      } catch {
+        contextKeys = null;
+      }
       signalLog.push({
         threadId: this?.thread?.getId?.() ?? 'unknown',
         taskId: typeof attrs.taskId === 'string' ? attrs.taskId : null,
         stage: typeof attrs.stage === 'string' ? attrs.stage : null,
         tagName: typeof signal.tagName === 'string' ? signal.tagName : null,
         at: new Date().toISOString(),
+        contextThreadId,
+        contextAgentId,
+        contextCompanyId,
+        contextKeys,
       });
       const hold = queueHold;
+      // TB-384 FIX2 (MUST-N): forward the wake's RequestContext to the real queueSignal.
+      // ROOT CAUSE of the old 'aborts the certification process' drop (99a4b4f): the wake
+      // ctx is built by createChatRequestContext -> getOrCreateChatApiKey -> mint, which
+      // throws AgentTokenConfigError('TOURBILLON_AGENT_TOKEN_SECRET is not set') when the
+      // TN process lacks the secret — reproducing the identical ~41-cell abort I captured
+      // this session (tn.log: AgentTokenConfigError at packages/shared/src/agent-token.ts:80
+      // via registry.ts:292). Mastra's queueSignal itself is fine with the ctx: no 'user'/
+      // 'actor' keys are set on the wake ctx, so requireAgentControllerFGA early-returns.
+      // With the secret present the full TN suite is 52/52 WITH this passthrough.
       return (async () => {
         if (hold) await hold;
-        return original.call(this, signal);
+        return realQueueSignal.call(this, signal, queueOpts);
       })();
     };
     protoPatched = true;
@@ -1090,6 +1301,26 @@ export async function buildFixture(opts: {
       await pool.query('delete from companies where id = any($1)', [[companyId, companyIdB, bystanderCompanyId]]).catch(() => {});
       await pool.query('delete from llm_providers where id = $1', [providerId]).catch(() => {});
       await pool.end().catch(() => {});
+      // Each fixture builds new controllers and persist-path Agents. Leaving them in the
+      // process caches retains every prior agent (tools, instructions, sessions) and the
+      // certification process is killed before the later cells run.
+      const controllers = [controllerA, controllerB, controllerC].filter(Boolean);
+      await Promise.all(
+        controllers.map(async (controller) => {
+          try {
+            await (controller as { destroy?: () => Promise<void> }).destroy?.();
+          } catch {
+            /* already stopped */
+          }
+        }),
+      );
+      try {
+        const registry = await import('@/lib/chat/registry');
+        registry.clearChatControllerCache();
+        registry.clearChatAgentCache();
+      } catch {
+        /* registry may be unavailable in a stripped fixture */
+      }
     },
   };
   return fixture;

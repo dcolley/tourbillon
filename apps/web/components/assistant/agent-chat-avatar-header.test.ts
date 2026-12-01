@@ -55,6 +55,7 @@ describe('S297-S6 chat-header avatar renders through the AgentChat container', (
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     });
     // Non-default mode: if the container ever drops the sendKeyMode prop, the view falls back
     // to 'enter_sends' and the data-send-key-mode assertion below goes RED.

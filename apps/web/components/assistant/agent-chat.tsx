@@ -67,6 +67,7 @@ import { AgentAvatar } from './agent-avatar';
 import type { AgentAvatarConfig } from '@tourbillon/shared/agent-avatar';
 import { clearAgentChat, type AssistantOmSummary } from '@/lib/assistant/single-chat';
 import { useStickyTranscript } from './use-sticky-transcript';
+import { useTaskResultBusy } from '@/lib/assistant/task-result-busy';
 import {
   chatSendKeyHint,
   DEFAULT_CHAT_SEND_KEY_MODE,
@@ -273,6 +274,8 @@ interface ItemViewProps {
   widgets: WidgetHandlers;
   userActions?: UserItemActions;
   renderProbe?: AssistantRenderProbe;
+  /** TB-384-FIX2 partial E: "Show full result" click handler (stable reference). */
+  onExpandResult?: (taskId: string) => void;
 }
 
 function itemViewPropsEqual(prev: ItemViewProps, next: ItemViewProps): boolean {
@@ -284,11 +287,12 @@ function itemViewPropsEqual(prev: ItemViewProps, next: ItemViewProps): boolean {
     // TB-383 gate §6: #370 threaded the failed-message actions through ItemView — the
     // comparator must not ignore them (identity: any new actions object re-renders).
     prev.userActions === next.userActions &&
-    prev.renderProbe === next.renderProbe
+    prev.renderProbe === next.renderProbe &&
+    prev.onExpandResult === next.onExpandResult
   );
 }
 
-const ItemView = React.memo(function ItemView({ item, widgets, userActions, renderProbe }: ItemViewProps) {
+const ItemView = React.memo(function ItemView({ item, widgets, userActions, renderProbe, onExpandResult }: ItemViewProps) {
   renderProbe?.item?.();
   switch (item.kind) {
     case 'user': {
@@ -350,6 +354,7 @@ const ItemView = React.memo(function ItemView({ item, widgets, userActions, rend
         </details>
       );
     case 'notice': {
+      if (item.ephemeral) return null;
       // TB-363 (A12): a task-progress notice is drawn from the item itself — never inside a tool
       // or reasoning card, never dependent on the model replying. The stage label, the full text
       // (ask for waiting_on_user, reason for failed) and the "reply here" line must be visible.
@@ -373,6 +378,36 @@ const ItemView = React.memo(function ItemView({ item, widgets, userActions, rend
           data-stage={item.stage}
         >
           {noticeText}
+          {item.stage === 'done' && item.taskId ? (
+            <>
+              <a
+                data-notice-expand=""
+                data-task-id={item.taskId}
+                href={`#task-${item.taskId}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onExpandResult?.(item.taskId as string);
+                }}
+              >
+                Show full result
+              </a>
+              {item.resultExpansion ? (
+                <div
+                  className="mt-1 whitespace-pre-wrap rounded border border-border/60 bg-background/60 p-2 text-xs"
+                  data-full-result=""
+                  data-task-id={item.taskId}
+                  data-loading={item.resultExpansion.loading ? 'true' : 'false'}
+                  data-error={item.resultExpansion.error ? 'true' : 'false'}
+                >
+                  {item.resultExpansion.loading
+                    ? 'Loading result…'
+                    : item.resultExpansion.error
+                      ? 'Could not load the result.'
+                      : item.resultExpansion.text ?? 'No result stored.'}
+                </div>
+              ) : null}
+            </>
+          ) : null}
           {failedTechnical ? (
             <ErrorDetailsToggle technical={failedTechnical} initiallyOpen={item.detailsOpen} />
           ) : null}
@@ -496,6 +531,10 @@ export interface AgentChatViewProps {
   composer?: React.ReactNode;
   /** #373: test-only render probe. Omitted in production. */
   renderProbe?: AssistantRenderProbe;
+  /** PTTP-4 (#369): visible while a task-completion wake is being turned into a reply. */
+  resultBusy?: { label: string } | null;
+  /** TB-384-FIX2 partial E: "Show full result" handler (client.expandTaskResult). */
+  onExpandResult?: (taskId: string) => void;
 }
 
 function cardLabel(argsText: string | undefined, args?: unknown): string | undefined {
@@ -692,6 +731,10 @@ interface ChatTranscriptProps {
   onJumpToLatest?: () => void;
   userActions?: UserItemActions;
   renderProbe?: AssistantRenderProbe;
+  /** PTTP-4 (#369): visible while a task-completion wake is being turned into a reply. */
+  resultBusy?: { label: string } | null;
+  /** TB-384-FIX2 partial E: forwarded to done-notice "Show full result". */
+  onExpandResult?: (taskId: string) => void;
 }
 
 function transcriptPropsEqual(prev: ChatTranscriptProps, next: ChatTranscriptProps): boolean {
@@ -712,7 +755,9 @@ function transcriptPropsEqual(prev: ChatTranscriptProps, next: ChatTranscriptPro
     prev.pinned === next.pinned &&
     prev.onJumpToLatest === next.onJumpToLatest &&
     prev.userActions === next.userActions &&
-    prev.renderProbe === next.renderProbe
+    prev.renderProbe === next.renderProbe &&
+    prev.resultBusy?.label === next.resultBusy?.label &&
+    prev.onExpandResult === next.onExpandResult
   );
 }
 
@@ -772,11 +817,16 @@ const ChatTranscript = React.memo(function ChatTranscript(props: ChatTranscriptP
           const footerFor = footers?.get(row.item.id);
           return (
             <React.Fragment key={row.key}>
-              <ItemView item={row.item} widgets={widgets} userActions={userActions} renderProbe={props.renderProbe} />
+              <ItemView item={row.item} widgets={widgets} userActions={userActions} renderProbe={props.renderProbe} onExpandResult={props.onExpandResult} />
               {footerFor && props.assistantFooter?.(footerFor)}
             </React.Fragment>
           );
         })}
+        {props.resultBusy ? (
+          <p className="text-sm text-muted-foreground" data-item="busy" data-busy="task-result" aria-busy="true">
+            {props.resultBusy.label}
+          </p>
+        ) : null}
         {state.pendingTools
           .filter((tool) => !(tool.reason === 'tool_suspended' && isAnsweredInPlace(widgets.registry, tool.toolName)))
           .map((tool) => (
@@ -993,6 +1043,8 @@ export function AgentChatView(props: AgentChatViewProps) {
         pinned={props.pinned}
         onJumpToLatest={props.onJumpToLatest}
         renderProbe={props.renderProbe}
+        resultBusy={props.resultBusy}
+        onExpandResult={props.onExpandResult}
       />
       {parked && <ParkedNotice parked={parked} state={state} props={props} />}
       {state.error && !state.reconnecting && (
@@ -1128,9 +1180,14 @@ export function AgentChat({
   const [clearedOm, setClearedOm] = React.useState<AssistantOmSummary | undefined>(undefined);
   const observationalMemory = clearedOm ?? chat.thread?.observationalMemory ?? null;
   const parkedNow = parkedCard(chat.state, assistantWidgetRegistry);
+  // PTTP-4: one busy row while a task-completion wake is in flight. Stable while typing.
+  const resultBusy = useTaskResultBusy(chat.state.items, Boolean(chat.state.error));
   // CHAT-PAGE-1: open at the bottom, stay pinned while content streams, until the user scrolls up.
   // A new thread (Clear chat) remounts nothing, so the key resets the binding through `ready`.
-  const scroll = useStickyTranscript([chat.state.items, chat.state.pendingTools, chat.thread?.threadId], chat.phase === 'ready');
+  const scroll = useStickyTranscript(
+    [chat.state.items, chat.state.pendingTools, chat.thread?.threadId, resultBusy?.label],
+    chat.phase === 'ready',
+  );
   const { ref: scrollRef, onScroll, pinned, pin, beforePrepend, afterPrepend } = scroll;
   const loadPrevious = React.useCallback(() => {
     beforePrepend();
@@ -1310,6 +1367,8 @@ export function AgentChat({
       onJumpToLatest={onJumpToLatest}
       assistantFooter={chat.thread ? assistantFooter : undefined}
       renderProbe={renderProbe}
+      resultBusy={resultBusy}
+      onExpandResult={chat.expandTaskResult}
       dmActivity={companyId ? <DmActivityStripView summary={dmSummary} onOpen={() => openDm()} /> : undefined}
       dms={dms.mails}
       agentId={agentId}
