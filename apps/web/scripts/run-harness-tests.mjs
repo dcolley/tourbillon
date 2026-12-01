@@ -59,6 +59,14 @@ export const HARNESS_TEST_FILES = [
   'lib/chat/registry-chat-session-id-332-s1.test.ts',
   // TB-HOTFIX-REDACT: the SSR notice render seed (M3/M5/M6/M7/M8/M9/M13/M15 kills, MUST-SSR canary).
   'components/assistant/agent-chat-notice-redact-render.test.ts',
+  // TB-370-FIX1 (audit A41/MUST-4, M63-M69 killers): the #364 failure/retry suites exist on
+  // the head but were NOT CI-run — an unpinned unit file is not a kill. Pinned here AND in
+  // the scheduler ci-coverage deepEqual mirror.
+  'lib/agui/client/send-error-364.test.ts', // M65 killer (classifySendError redacts technical)
+  'lib/agui/failure-marker-364.test.ts', // M68/M69 killers + the redactor linear-time/secret cells
+  'components/assistant/agent-chat-failure-ui-364.test.ts', // M63 killer (FailureBlock view pass)
+  'lib/agui/client/agent-chat-client-retry-364.test.ts', // M67 killer (control() friendly banner)
+  'app/api/agui/agui-route.test.ts', // #364 server route suite (marker/SSE machine fields)
   // #373: no-op history/DM polls keep referential identity; typing does not re-render the transcript.
   'lib/agui/client/chat-history-identity.test.ts',
   'components/assistant/agent-dms-poll-identity.test.ts',
