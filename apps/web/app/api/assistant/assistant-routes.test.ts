@@ -44,6 +44,8 @@ let viewer = 'user-1';
 let listAllResources = false;
 /** Calls to Mastra session write paths the assistant API must not use for rename/pin. */
 const sessionWrites: string[] = [];
+/** listMessages limits seen by the watched session (`'all'` = no limit, a full transcript read). */
+const messageReads: Array<number | 'all'> = [];
 /** Calls into the single-statement thread store. */
 const storeCalls: string[] = [];
 /** Per-user pins, as the assistant_thread_pins table holds them. */
@@ -182,6 +184,12 @@ function watched(s: any) {
       if (typeof v !== 'function') return v;
       if (prop === 'list') {
         return (opts?: Json) => target.list(listAllResources ? { ...opts, allResources: true } : opts);
+      }
+      if (prop === 'listMessages') {
+        return (opts?: Json) => {
+          messageReads.push(typeof opts?.limit === 'number' ? opts.limit : 'all');
+          return v.call(target, opts);
+        };
       }
       if (prop === 'rename' || prop === 'switch') {
         return (...args: unknown[]) => {
@@ -354,6 +362,7 @@ describe('UI-2 assistant sidebar API', () => {
     sessionCalls.length = 0;
     loaderCalls.length = 0;
     sessionWrites.length = 0;
+    messageReads.length = 0;
     storeCalls.length = 0;
     pins = new Map();
     activeThreads = new Map();
@@ -487,6 +496,112 @@ describe('UI-2 assistant sidebar API', () => {
       assert.equal((await getThread('xavier', 'own-old')).status, 404);
       activeCompany = null;
       assert.equal((await getThread('alice', 'own-old')).status, 400);
+    });
+
+    it('#165: pages past 50, newest first, with no overlap and no full transcript read', async () => {
+      for (let i = 0; i < 55; i++) await seedThread({ id: `p${String(i).padStart(2, '0')}`, title: `Page ${i}`, agentId: 'agent-a' });
+      await seedThread({ id: 'bobs-extra', title: 'Bob extra', agentId: 'agent-b' });
+      await seedThread({ id: 'other-co-extra', title: 'Elsewhere', agentId: 'agent-a', resourceId: 'company-company-x:chat:free' });
+      messageReads.length = 0;
+      const first = await list('alice');
+      assert.equal(first.status, 200);
+      assert.equal(first.body.hasMore, true);
+      assert.equal(typeof first.body.nextCursor, 'string');
+      const page1 = first.body.threads.map((t: Json) => t.id);
+      assert.equal(page1.length, 50);
+      assert.equal(page1[0], 'p54', 'newest first');
+      assert.ok(!page1.includes('p00'));
+      assert.ok(!page1.includes('bobs-extra') && !page1.includes('other-co-extra'));
+      assert.ok(messageReads.length > 0 && messageReads.every((n) => n === 1), `transcript reads: ${messageReads.join(',')}`);
+      assert.equal(messageReads.length, 50, 'one last-message read per row on the page, not per stored thread');
+
+      messageReads.length = 0;
+      const second = await list('alice', `?cursor=${encodeURIComponent(first.body.nextCursor)}`);
+      assert.equal(second.status, 200);
+      assert.equal(second.body.hasMore, false);
+      assert.equal(second.body.nextCursor, null);
+      assert.equal(second.body.initialThreadId, null, 'a later page does not pick a new initial thread');
+      const page2 = second.body.threads.map((t: Json) => t.id);
+      // own-new / own-old are seeded for this describe and are older than the p* threads.
+      assert.deepEqual(page2, ['p04', 'p03', 'p02', 'p01', 'p00', 'own-new', 'own-old']);
+      const ids = [...page1, ...page2];
+      assert.equal(new Set(ids).size, ids.length, 'pages do not overlap');
+      assert.equal(ids.length, 57);
+      assert.ok(messageReads.every((n) => n === 1));
+
+      // A thread created after the cursor was taken stays off the next page (no shifted duplicate).
+      const created = await post('alice', { title: 'Just now' });
+      assert.equal(created.status, 201);
+      const again = await list('alice', `?cursor=${encodeURIComponent(first.body.nextCursor)}`);
+      const againIds = again.body.threads.map((t: Json) => t.id);
+      assert.deepEqual(againIds, page2);
+      assert.ok(!againIds.includes(created.body.thread.id));
+      const refreshed = await list('alice');
+      const refreshedIds = refreshed.body.threads.map((t: Json) => t.id);
+      assert.equal(refreshedIds.filter((id: string) => id === created.body.thread.id).length, 1);
+      assert.equal(new Set(refreshedIds).size, refreshedIds.length);
+    });
+
+    it('#165: fifty pins fill the first page; unpinned threads are the next page, newest first', async () => {
+      for (let i = 0; i < 53; i++) await seedThread({ id: `k${String(i).padStart(2, '0')}`, title: `Pin ${i}`, agentId: 'agent-a' });
+      for (let i = 0; i < 50; i++) {
+        const id = `k${String(i).padStart(2, '0')}`;
+        pins.set(`user-1::${id}`, { userKey: 'user-1', companyId: 'company-a', agentId: 'agent-a', threadId: id, at: i + 1 });
+      }
+      const first = await list('alice');
+      assert.equal(first.body.hasMore, true);
+      assert.deepEqual(
+        first.body.threads.map((t: Json) => t.id),
+        Array.from({ length: 50 }, (_, i) => `k${String(49 - i).padStart(2, '0')}`),
+      );
+      assert.ok(first.body.threads.every((t: Json) => t.pinned === true));
+      const second = await list('alice', `?cursor=${encodeURIComponent(first.body.nextCursor)}`);
+      assert.equal(second.body.hasMore, false);
+      assert.deepEqual(
+        second.body.threads.map((t: Json) => [t.id, t.pinned]),
+        [
+          ['k52', false],
+          ['k51', false],
+          ['k50', false],
+          ['own-new', false],
+          ['own-old', false],
+        ],
+      );
+    });
+
+    it('#165: server search pages every match, including a title older than the first page', async () => {
+      await seedThread({ id: 'needle', title: 'Find the needle', agentId: 'agent-a' });
+      for (let i = 0; i < 54; i++) await seedThread({ id: `n${String(i).padStart(2, '0')}`, title: `noise ${i}`, agentId: 'agent-a' });
+      const unfiltered = await list('alice');
+      assert.ok(!unfiltered.body.threads.some((t: Json) => t.id === 'needle'));
+      const found = await list('alice', '?q=NEEDLE');
+      assert.deepEqual(found.body.threads.map((t: Json) => t.id), ['needle']);
+      assert.equal(found.body.hasMore, false);
+      assert.equal(found.body.initialThreadId, null);
+      const noise = await list('alice', '?q=noise');
+      assert.equal(noise.body.hasMore, true);
+      assert.equal(noise.body.threads.length, 50);
+      assert.ok(noise.body.threads.every((t: Json) => String(t.title).includes('noise')));
+      const rest = await list('alice', `?q=noise&cursor=${encodeURIComponent(noise.body.nextCursor)}`);
+      const noiseIds = [...noise.body.threads, ...rest.body.threads].map((t: Json) => t.id);
+      assert.equal(new Set(noiseIds).size, 54);
+      assert.ok(!noiseIds.includes('needle'));
+      assert.equal(rest.body.hasMore, false);
+    });
+
+    it('#165: open thread outside the page is returned once and stays company- and agent-scoped', async () => {
+      for (let i = 0; i < 55; i++) await seedThread({ id: `o${String(i).padStart(2, '0')}`, title: `Open ${i}`, agentId: 'agent-a' });
+      await seedThread({ id: 'bobs-open', title: 'Bob', agentId: 'agent-b' });
+      messageReads.length = 0;
+      const opened = await list('alice', '?open=o00');
+      assert.equal(opened.body.openThread.id, 'o00');
+      assert.ok(!opened.body.threads.some((t: Json) => t.id === 'o00'));
+      assert.ok(messageReads.every((n) => n === 1));
+      assert.equal(messageReads.length, 51, 'the page plus the one open thread, still not full transcripts');
+      const foreign = await list('alice', '?open=bobs-open');
+      assert.equal(foreign.body.openThread, null);
+      assert.ok(!JSON.stringify(foreign.body.threads).includes('bobs-open'));
+      assert.equal((await list('alice', '?cursor=not-a-cursor')).status, 400);
     });
 
     it('invalid PATCH bodies → 400', async () => {
