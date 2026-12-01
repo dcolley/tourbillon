@@ -482,6 +482,7 @@ describe('TB-370-FIX4b userActions identity through ItemView / ChatTranscript / 
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     };
     mod.__test__.useAgentChat = () => ({
       phase: 'ready' as const,
