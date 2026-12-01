@@ -252,3 +252,25 @@ test('RB-4 rev3 (db) mutant-proof: a key fully inside the cap is redacted (fails
   assertNoFragment(stored, KEY, 'in-cap key');
   assert.match(stored, /\[redacted\]/);
 });
+
+// ─── MUST-M2 (TB-384): the shrink/shift leak at the MARGINED window edge ───────────────
+// prepareStoredChatTaskResult redacts slice(0, cap+1024). A 1101-char JWT (> the margin)
+// at index 0 shrinks the window by 1091; a key starting at cap+margin-4=9020 keeps only
+// its first 4 chars in the window (too short for F1), and the shrink slides that
+// fragment to ~7929 < 8000 — kept, unredacted. Fix: drop a mid-token trailing run of the
+// window before redacting. Killer for the M2-revert mutant (same revert as the shared
+// MUST-M2 cells — one mutant must land a leaf in BOTH suites).
+const M2_JWT = `eyJ${'A'.repeat(500)}.${'B'.repeat(500)}.${'C'.repeat(96)}`; // 1101 chars
+
+test('MUST-M2 (db): a >1024-char JWT shrink must not pull the cap+margin-4 key fragment into the stored result', async () => {
+  const { prepareStoredChatTaskResult, CHAT_TASK_RESULT_CAP, CHAT_TASK_RESULT_TRUNCATED } = await import('@tourbillon/db');
+  assert.equal(M2_JWT.length, 1101);
+  const raw = M2_JWT + 'x'.repeat(9020 - M2_JWT.length - 1) + ' ' + KEY; // key at cap+margin-4
+  assert.equal(raw.indexOf(KEY), 9020, 'key sits at cap+margin-4');
+  const stored = prepareStoredChatTaskResult(raw);
+  assert.ok(stored.length <= CHAT_TASK_RESULT_CAP, `capped; got ${stored.length}`);
+  assert.ok(stored.endsWith(CHAT_TASK_RESULT_TRUNCATED));
+  assertNoFragment(stored, KEY, 'M2 straddling key@9020');
+  assert.equal(stored.includes(M2_JWT.slice(0, 12)), false, 'the JWT itself must be gone');
+  assert.match(stored, /\[redacted\]/);
+});

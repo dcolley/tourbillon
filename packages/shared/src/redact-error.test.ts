@@ -10,7 +10,7 @@
  */
 import { it, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redactErrorText } from './redact-error';
+import { redactErrorText, redactThenClamp } from './redact-error';
 
 const F = {
   sk: 'sk-test-ABCDEFGHIJKLMNOPQRSTUVWX',
@@ -281,4 +281,50 @@ test('S3: uppercase IPv6 ULA/link-local (FD12 and FE80 hextets) are redacted', (
   assert.ok(!out.toUpperCase().includes('FE80'), `FE80 link-local leaked; got: ${out}`);
   const keep = redactErrorText('keep FE00::1 and FF02::2 multicast, and sha FE12AB34:5678');
   assert.ok(keep.includes('FE00::1') && keep.includes('FF02::2') && keep.includes('FE12AB34'), `out-of-range uppercase must survive; got: ${keep}`);
+});
+
+/* ─── TB-384 MUST-M2: the redaction shrink must not pull a window-edge secret in ───────
+ * redactThenClamp hands the redactor `slice(0, cap + margin)`. When redactions inside
+ * that window SHRINK it by more than the leftover, a secret cut at the window end (too
+ * short for its rule, so never matched) slides back below the cap and survives the cut.
+ * Fix: when the window cuts mid-token, drop the trailing non-whitespace run first.
+ * Fixtures synthetic only (fake sk-test- key). Killer for the M2-revert mutant: reverting
+ * the run-drop re-prints the 'sk-t' fragment at the end of the kept window.
+ */
+// 1101-char synthetic JWT: eyJ + 500 + '.' + 500 + '.' + 96 = 1101 (base64url charset).
+const M2_JWT = `eyJ${'A'.repeat(500)}.${'B'.repeat(500)}.${'C'.repeat(96)}`;
+const M2_KEY = 'sk-tes...mnop';
+
+function m2NoFragment(out: string, secret: string, label: string) {
+  for (let i = 0; i + 4 <= secret.length; i += 1) {
+    const gram = secret.slice(i, i + 4);
+    assert.equal(out.includes(gram), false, `${label}: 4-gram ${JSON.stringify(gram)} at ${i} survived; tail: ${out.slice(-48)}`);
+  }
+}
+
+test('MUST-M2: redactThenClamp(300) — a JWT shrink must not pull the cap+margin-4 key fragment into the kept window', () => {
+  // Gate repro shape: 1101-char JWT at 0, filler, key starting at cap+margin-4 = 1320.
+  // Without the mid-token window drop the kept output ENDS with the 'sk-t' fragment
+  // (the JWT redaction shrinks the window by 1091, sliding 1320 down to ~229 < 300).
+  assert.equal(M2_JWT.length, 1101);
+  const raw = M2_JWT + 'x'.repeat(218) + ' ' + M2_KEY;
+  assert.equal(raw.indexOf(M2_KEY), 1320, 'key sits at cap+margin-4');
+  const out = redactThenClamp(raw, 300);
+  assert.ok(out.length <= 300, `clamped; got ${out.length}`);
+  m2NoFragment(out, M2_KEY, 'straddling key@1320');
+  assert.equal(out.includes(M2_JWT.slice(0, 12)), false, 'the JWT itself must be gone');
+  assert.match(out, /\[redacted\]/);
+});
+
+test('MUST-M2: redactThenClamp(8000) — a >1024-char JWT shrink must not pull the cap+margin-4 key fragment below the cap', () => {
+  // cap+margin = 9024: key at 9020 keeps only its first 4 chars in the window; the
+  // 1101-char JWT (> margin) slides them from 9020 to ~7929 < 8000 without the fix.
+  const raw = M2_JWT + 'x'.repeat(9020 - M2_JWT.length - 1) + ' ' + M2_KEY;
+  assert.equal(raw.indexOf(M2_KEY), 9020, 'key sits at cap+margin-4');
+  assert.ok(M2_JWT.length > 1024, 'the in-window JWT must be longer than the margin');
+  const out = redactThenClamp(raw, 8000);
+  assert.ok(out.length <= 8000, `clamped; got ${out.length}`);
+  m2NoFragment(out, M2_KEY, 'straddling key@9020');
+  assert.equal(out.includes(M2_JWT.slice(0, 12)), false, 'the JWT itself must be gone');
+  assert.match(out, /\[redacted\]/);
 });
