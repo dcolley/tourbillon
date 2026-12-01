@@ -275,4 +275,56 @@ describe('chat-task-tools-tb369', () => {
     assert.equal(own.ok, true);
     assert.equal(own.task?.id, 'task-forged');
   });
+
+  // ─── N11r (TB-384 gate): the validation is driven through MASTRA's own function ──────
+  // The cells above parse with inputSchema themselves; the gate demands the real path:
+  // Mastra 1.81's Tool layer runs `validateToolInput(this.inputSchema, inputData, this.id)`
+  // before execute (dist/tool-CT0-cyFQ.js), and the agent loop uses the same helper. Drive
+  // THAT function, then execute what IT returned. N11b (inputSchema widened with
+  // companyId/agentId) stops stripping there -> the model keys reach execute -> leaf.
+  it('N11r: Mastra validateToolInput (the pre-execute path) strips model-supplied scope keys', async () => {
+    const { validateToolInput } = await import('@mastra/core/tools');
+    await seed('task-forged-m', CO, AG, 'done');
+    const forged = { id: 'task-forged-m', companyId: CO_B, agentId: AG_B };
+    const v = validateToolInput(
+      getMyTaskTool.inputSchema as never,
+      forged,
+      'getMyTask',
+    ) as { data?: Record<string, unknown>; error?: unknown };
+    assert.equal(v.error, undefined, 'the declared shape is valid');
+    assert.ok(v.data);
+    assert.deepEqual(Object.keys(v.data!).sort(), ['id'],
+      'Mastra hands execute ONLY the declared keys — forged companyId/agentId are stripped');
+    assert.equal('companyId' in v.data!, false);
+    assert.equal('agentId' in v.data!, false);
+    // Execute what the validation path RETURNED, under a foreign context: denial by scope.
+    const got = (await getMyTaskTool.execute!(
+      v.data as { id: string },
+      { requestContext: { requestId: 'tb369', agentId: AG_B, companyId: CO_B, runId: 'run-forged-m' } } as never,
+    )) as { error?: string; task?: unknown };
+    assert.equal(got.error, 'task_not_found');
+    assert.equal(got.task, undefined);
+  });
+
+  it('N11r: execute is a typed pick over inputData — forged scope keys never reach getChatTask even unvalidated', async () => {
+    // Bypassing validation entirely (the belt under the suspend/resume and direct-call
+    // paths): execute reads only inputData.id, so a foreign task stays invisible. The N11
+    // mutant (execute honours inputData.companyId/agentId) finds the foreign row here -> leaf.
+    await seed('task-foreign-m', CO_B, AG_B, 'done');
+    const forged = { id: 'task-foreign-m', companyId: CO_B, agentId: AG_B } as never;
+    const got = (await getMyTaskTool.execute!(
+      forged,
+      { requestContext: context } as never,
+    )) as { error?: string; task?: unknown };
+    assert.equal(got.error, 'task_not_found',
+      'scoped execute ignores the forged keys and never reads the foreign row');
+    assert.equal(JSON.stringify(got).includes('Title task-foreign-m'), false);
+    // Positive control: the foreign agent with its own context DOES see it.
+    const foreign = (await getMyTaskTool.execute!(
+      { id: 'task-foreign-m' },
+      { requestContext: { requestId: 'tb369', agentId: AG_B, companyId: CO_B, runId: 'run-foreign-m' } } as never,
+    )) as { ok?: boolean; task?: { id: string } };
+    assert.equal(foreign.ok, true);
+    assert.equal(foreign.task?.id, 'task-foreign-m');
+  });
 });
