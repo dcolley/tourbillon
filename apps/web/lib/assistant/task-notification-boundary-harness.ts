@@ -1095,7 +1095,30 @@ export async function buildFixture(opts: {
     // actually receives. A wrapper that captures the ctx but then drops queueOpts on the
     // forwarding call must fail the TN leaves — so the assertion reads the arguments of
     // the real call, not the wrapper's own pre-forwarding capture.
-    const realQueueSignal = original;
+    // Spy the REAL method: forwardedLog is filled from the arguments the underlying
+    // Mastra queueSignal actually receives, so a wrapper that captures the ctx but
+    // drops queueOpts on the forwarding call cannot self-attest.
+    const realQueueSignal = function (this: { thread?: { getId?: () => string } },
+      signal: Record<string, unknown>,
+      queueOpts?: { requestContext?: { get?: (key: string) => unknown; keys?: () => Iterable<string> } },
+    ) {
+      const attrs2 = (signal?.attributes ?? {}) as Record<string, unknown>;
+      const fwdCtx = queueOpts?.requestContext;
+      let fwdKeys: string[] | null = null;
+      let fwdThreadId: string | null = null;
+      try {
+        if (typeof fwdCtx?.keys === 'function') fwdKeys = [...fwdCtx.keys()].map(String).sort();
+        if (typeof fwdCtx?.get === 'function') fwdThreadId = (fwdCtx.get('threadId') as string | undefined) ?? null;
+      } catch {
+        fwdKeys = null;
+      }
+      forwardedLog.push({
+        taskId: typeof attrs2.taskId === 'string' ? attrs2.taskId : null,
+        contextThreadId: fwdThreadId,
+        contextKeys: fwdKeys,
+      });
+      return original.call(this, signal, queueOpts);
+    };
     proto.queueSignal = function tnQueueSignal(
       this: { thread?: { getId?: () => string } },
       signal: Record<string, unknown>,
@@ -1140,21 +1163,6 @@ export async function buildFixture(opts: {
       // With the secret present the full TN suite is 52/52 WITH this passthrough.
       return (async () => {
         if (hold) await hold;
-        const attrs2 = (signal.attributes ?? {}) as Record<string, unknown>;
-        const fwdCtx = queueOpts?.requestContext;
-        let fwdKeys: string[] | null = null;
-        let fwdThreadId: string | null = null;
-        try {
-          if (typeof fwdCtx?.keys === 'function') fwdKeys = [...fwdCtx.keys()].map(String).sort();
-          if (typeof fwdCtx?.get === 'function') fwdThreadId = (fwdCtx.get('threadId') as string | undefined) ?? null;
-        } catch {
-          fwdKeys = null;
-        }
-        forwardedLog.push({
-          taskId: typeof attrs2.taskId === 'string' ? attrs2.taskId : null,
-          contextThreadId: fwdThreadId,
-          contextKeys: fwdKeys,
-        });
         return realQueueSignal.call(this, signal, queueOpts);
       })();
     };
