@@ -77,6 +77,18 @@ export const HARNESS_TEST_FILES = [
   'components/assistant/agent-chat-composer-live.test.ts',
   'components/assistant/agent-dms-hook-identity.test.ts',
   'components/assistant/agent-chat-keystroke-latency.test.ts',
+  // TB-386 (Test PROVISIONAL HOLD, MUST-1/2/3/4/6/7): the #385 heartbeat header badge
+  // suite — colours/pulse/label (was unpinned), the poller (interval, terminal stops
+  // incl. timed_out, timer cleanup, fetch-error), and the page-header placement +
+  // active-company scoping pins. Kills only count from CI-run tests, so they are pinned.
+  'lib/heartbeat-status-badge.test.ts',
+  'lib/heartbeat-run-status-live.test.ts',
+  'lib/heartbeat-run-page-header.test.ts',
+  // TB-386 (soft S1): Overview must not re-duplicate the run status (J01/J02 killers).
+  'lib/heartbeat-overview-nondup.test.ts',
+  // TB-386 (MUST-5): the #106 live-route guard cells (anon 401 / agent 403 / foreign
+  // company 404 / own 200) — security kills (A01/A02) need a CI-run killer.
+  'app/api/board-guarded-routes.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';
