@@ -155,5 +155,57 @@ describe('agent-chat notice result render', () => {
     assert.ok((renderToStaticMarkup(React.createElement(AgentChatView, viewProps({ items: [loading] }))).includes('Loading result…')));
     assert.ok(errHtml.includes('Could not load the result.'));
   });
+
+  // ─── AC3 / AC3 guard (TB-384 Partial A port, Test seed M15) ─────────────────────────
+  // Seeded helpers verbatim (TASK/ev/storedRow/render/withoutDetails/DIRECTIVES); the
+  // head's viewProps replaces the seed's props(), and storedRow carries BOTH the seed
+  // parts/attrs shape and contents so either parser path reads it.
+  const TASK = 'task-369';
+  const ev = {
+    companyId: 'company-1',
+    agentId: 'agent-1',
+    chatTaskId: TASK,
+    runId: 'run-369',
+    title: 'Search AI news and summarize in 5 lines',
+  };
+
+  /** Verbatim real Mastra 1.81 accepted-signal row shape, filled from the REAL payload builder. */
+  function storedRow(id: string, stage: 'done' | 'failed' | 'waiting_on_user', detail?: string): StoredThreadMessage {
+    const p = taskProgressSignalPayload({ ...ev, stage, status: stage === 'failed' ? 'failed' : 'succeeded', detail });
+    return {
+      id,
+      role: 'signal',
+      content: {
+        format: 2,
+        parts: [{ type: 'text', text: p.contents }],
+        metadata: { signal: { id, type: 'reactive', tagName: p.tagName, attributes: p.attributes, contents: p.contents } },
+      },
+      type: p.tagName,
+    } as unknown as StoredThreadMessage;
+  }
+
+  function render(rows: StoredThreadMessage[]): string {
+    const items = chatItemsFromStoredMessages(rows);
+    return renderToStaticMarkup(React.createElement(AgentChatView, viewProps({ items: items as AgentChatItem[] })));
+  }
+
+  const withoutDetails = (html: string) => html.replace(/<details[\s\S]*?<\/details>/g, '');
+
+  const RAW_ERR = 'Error: connect ECONNREFUSED at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1595:16) exit 137';
+  const DIRECTIVES = [/Tell the human/i, /do NOT present/i, /offer a retry \(resume re-queues it\)/i];
+
+  it('AC3 (M15): model-facing directives are never shown to the human on a failed notice', () => {
+    const html = render([storedRow('n-fail2', 'failed', RAW_ERR)]);
+    // The raw failure line must still be behind the toggle (the toggle exists, the
+    // directive text is stripped from the visible part by the redaction path).
+    for (const re of DIRECTIVES) assert.ok(!re.test(withoutDetails(html)), `rendered notice must not show model directive ${re}`);
+  });
+
+  it('AC3 guard: the needs-input notice still shows the exact question and "reply here"', () => {
+    const ask = 'Which region should I cover, EU or US?';
+    const html = render([storedRow('n-ask', 'waiting_on_user', ask)]);
+    assert.ok(html.includes(ask), 'exact question visible');
+    assert.ok(/reply here/i.test(withoutDetails(html)), 'tells the human how to answer');
+  });
 });
 

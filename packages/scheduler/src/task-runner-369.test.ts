@@ -4,9 +4,15 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { chatTaskFinishUpdate } from '@tourbillon/db';
+import { chatTaskFinishUpdate, type RunnableChatTaskRow } from '@tourbillon/db';
 import { clearKnownSecrets, registerKnownSecrets } from '@tourbillon/shared/redact-error';
-import { taskRunSettleProgressEvent } from './task-runner';
+import {
+  pollTaskRunner,
+  taskRunSettleProgressEvent,
+  type TaskRunnerDeps,
+} from './task-runner';
+import type { HeartbeatJobData } from '@tourbillon/shared';
+import type { WakeResult } from './wake-runner';
 
 const base = {
   companyId: 'c',
@@ -182,5 +188,61 @@ describe('task-runner-369', () => {
     } finally {
       clearKnownSecrets();
     }
+  });
+
+  // ─── AC3 guard (TB-384 Partial A port, Test seed #340) ──────────────────────────────
+  // Seeded fakes/drain adapted to the head's fixture names (settles[] objects, progress
+  // strings 'stage:status'); title and assertions preserved verbatim in spirit:
+  // attempt 2 of 2 parks, and the fan-out NEVER announces a failed wake as done.
+  function row(over: Partial<RunnableChatTaskRow> = {}): RunnableChatTaskRow {
+    return {
+      companyId: 'c',
+      agentId: 'a',
+      title: 'Ship the runbook',
+      notes: null,
+      position: 0,
+      attempts: 0,
+      paused: false,
+      sourceThreadId: null,
+      agentName: 'Ada',
+      agentUrlKey: 'ada',
+      agentStatus: 'active',
+      companyStatus: 'active',
+      ...over,
+    } as unknown as RunnableChatTaskRow;
+  }
+
+  function fakes(opts: {
+    rows: RunnableChatTaskRow[];
+    wake?: (job: HeartbeatJobData) => Promise<WakeResult>;
+  }) {
+    const f = { deps: null as unknown as TaskRunnerDeps, settles: [] as Array<{ taskId: string; status: string }>, events: [] as Array<{ stage: string; status: string }> };
+    f.deps = {
+      db: null as unknown as TaskRunnerDeps['db'],
+      listRunnable: async () => opts.rows,
+      countActiveRuns: async () => ({ total: 0, task: 0 }),
+      claim: async () => true,
+      startWake: async (job) => (opts.wake ? opts.wake(job) : { runId: job.runId ?? '', status: 'succeeded' }),
+      settle: async (taskId, status) => {
+        f.settles.push({ taskId, status });
+      },
+      emitProgress: (event) => {
+        f.events.push({ stage: event.stage, status: event.status });
+      },
+    };
+    return f;
+  }
+
+  const drain = (s: Awaited<ReturnType<typeof pollTaskRunner>>) => Promise.all(s.started.map((x) => x.done));
+
+  it('AC3 guard (#340): a failed terminal park still reports failure, never a result', async () => {
+    const f = fakes({
+      rows: [row({ taskId: 't-fail', attempts: 1 } as never)],
+      wake: async (job) => ({ runId: job.runId ?? '', status: 'failed', errorText: 'model 500' }),
+    });
+    await drain(await pollTaskRunner(f.deps, { maxConcurrentRuns: 2 }));
+    assert.equal(f.settles[0]!.status, 'waiting_on_user', 'attempt 2 of 2 parks (#340)');
+    const ev = f.events.at(-1)!;
+    assert.notEqual(ev.stage, 'done', 'a failed wake is never announced as done');
   });
 });
