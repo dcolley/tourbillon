@@ -222,7 +222,14 @@ export const REDACT_MARGIN_CHARS = 1024;
  */
 export function redactThenClamp(text: string, cap: number, margin: number = REDACT_MARGIN_CHARS): string {
   if (typeof text !== 'string' || text.length === 0) return '';
-  const bounded = redactSecrets(text.slice(0, cap + margin));
+  // MUST-M2: when the text extends past the window, a secret STRADDLING the window end
+  // is cut mid-token — redaction cannot match the truncated prefix and the later clamp
+  // would expose it. Drop the trailing non-whitespace run of the window first: a token
+  // that cannot be redacted cannot be kept.
+  const end = cap + margin;
+  let window = text.slice(0, end);
+  if (text.length > end && !/\s/.test(text[end])) window = window.replace(/\S+$/, '');
+  const bounded = redactSecrets(window);
   return bounded.length > cap ? bounded.slice(0, cap) : bounded;
 }
 

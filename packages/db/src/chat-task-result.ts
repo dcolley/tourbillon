@@ -21,7 +21,12 @@ export function prepareStoredChatTaskResult(raw: string): string {
   const over = trimmed.length > CHAT_TASK_RESULT_CAP;
   // RB-4 (rev3): the redactor sees a MARGINED window (cap + margin) — a secret
   // straddling the 8000 cut is replaced BEFORE the cut, never leaked as a prefix.
-  const slice = over ? trimmed.slice(0, CHAT_TASK_RESULT_CAP + REDACT_MARGIN_CHARS) : trimmed;
+  // MUST-M2: a secret straddling the WINDOW end is cut mid-token — redaction cannot
+  // match the truncated prefix, and the shrink from earlier redactions pulls it back
+  // under the 8000 clamp. Drop the window's trailing non-whitespace run first.
+  const WINDOW = CHAT_TASK_RESULT_CAP + REDACT_MARGIN_CHARS;
+  let slice = trimmed.length > WINDOW ? trimmed.slice(0, WINDOW) : trimmed;
+  if (trimmed.length > WINDOW && !/\s/.test(trimmed[WINDOW])) slice = slice.replace(/\S+$/, '');
   let redacted = redactSecrets(slice);
   if (!over) return redacted;
   const room = CHAT_TASK_RESULT_CAP - CHAT_TASK_RESULT_TRUNCATED.length;
