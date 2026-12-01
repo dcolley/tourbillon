@@ -320,6 +320,9 @@ describe('#373 typing does not re-render the transcript', () => {
     const mod = await import('./agent-chat');
     mod.__test__.useAgentChat = () => ({
       phase: 'ready',
+      // TB-364: the #364 chat contract carries the retry queue; these render tests never use it.
+      retry: () => undefined,
+      discard: () => undefined,
       setupError: null,
       thread: null,
       state,

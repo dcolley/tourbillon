@@ -3,12 +3,17 @@
  * mergeHistory used to allocate a new items array on every non-empty page, so the 4s idle poll
  * re-rendered the transcript even when nothing had changed.
  */
-import { describe, it } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import * as React from 'react';
+import { act } from 'react';
+import { parseHTML } from 'linkedom';
 import {
+  appendTaskResultWake,
   initialAgentChatState,
   mergeHistory,
   mergeHistoryPage,
+  setNoticeResultExpansion,
   type AgentChatItem,
   type AgentChatState,
 } from './chat-state';
@@ -211,5 +216,362 @@ describe('#373 mergeHistory / mergeHistoryPage referential identity', () => {
     assert.equal(merged, local);
     assert.equal(merged.items[0], tool);
     assert.equal((merged.items[0] as { status: string }).status, 'awaiting_approval');
+  });
+
+  // TB-370-FIX4b (#370 x #373 overlap, gate 28c6525 §6): every field chatItemEqual gained for
+  // the retry queue is one cell here — a change in ONLY that field must allocate a new row and
+  // must leave the untouched sibling alone. Each cell is the designated killer of the
+  // drop-the-field mutant for that comparator field (see ~/tb-370-fix4b-out/MUTANTS.json).
+  const failureFixture = (technical: string) => ({
+    category: 'provider_unavailable',
+    retryable: true,
+    friendly: { title: 'Couldn’t send', hint: 'Retry when ready.' },
+    technical,
+  });
+
+  /** One row changed by exactly one field; the sibling is reparsed as a fresh equal object. */
+  function swapOne(shown: AgentChatItem, next: AgentChatItem): AgentChatItem {
+    const sibling = assistant('a-sib', 'stay');
+    const local = state([sibling, shown]);
+    const merged = mergeHistory(local, [{ ...sibling }, { ...next }]);
+    assert.notEqual(merged, local, 'a field-only change allocates a new state');
+    assert.equal(merged.items[0], sibling, 'the untouched sibling keeps its identity');
+    assert.notEqual(merged.items[1], shown, 'the field-only change is a new row object');
+    return merged.items[1]!;
+  }
+
+  it('a user row that differs only in attempts replaces that row (FIX4b chatItemEqual.attempts)', () => {
+    const shown = { ...user('u1', 'deploy it', 'failed'), attempts: 1 } as AgentChatItem;
+    const next = { ...user('u1', 'deploy it', 'failed'), attempts: 2 } as AgentChatItem;
+    assert.equal((swapOne(shown, next) as { attempts?: number }).attempts, 2);
+  });
+
+  it('a user row that differs only in nextRetryAt replaces that row (FIX4b chatItemEqual.nextRetryAt)', () => {
+    const shown = { ...user('u1', 'deploy it', 'failed'), nextRetryAt: undefined } as AgentChatItem;
+    const next = { ...user('u1', 'deploy it', 'failed'), nextRetryAt: 1_732_000_000_000 } as AgentChatItem;
+    assert.equal((swapOne(shown, next) as { nextRetryAt?: number }).nextRetryAt, 1_732_000_000_000);
+  });
+
+  it('a user row that differs only inside failure replaces that row (FIX4b chatItemEqual.failure)', () => {
+    const shown = {
+      ...user('u1', 'deploy it', 'failed'),
+      failure: failureFixture('exit 137'),
+    } as AgentChatItem;
+    const next = {
+      ...user('u1', 'deploy it', 'failed'),
+      failure: failureFixture('exit 137 — oom'),
+    } as AgentChatItem;
+    assert.equal(
+      ((swapOne(shown, next) as { failure?: { technical?: string } }).failure ?? {}).technical,
+      'exit 137 — oom',
+    );
+  });
+
+  it('a user row that differs only in clientMessageId replaces that row (FIX4b chatItemEqual.clientMessageId)', () => {
+    const shown = { ...user('u1', 'deploy it'), clientMessageId: undefined } as AgentChatItem;
+    const next = { ...user('u1', 'deploy it'), clientMessageId: 'key-fix4b-1' } as AgentChatItem;
+    assert.equal((swapOne(shown, next) as { clientMessageId?: string }).clientMessageId, 'key-fix4b-1');
+  });
+
+  it('an assistant row that differs only in partial replaces that row (FIX4b chatItemEqual.partial)', () => {
+    const shown = assistant('a1', 'partial answer');
+    const next: AgentChatItem = { ...(assistant('a1', 'partial answer') as object), partial: true } as AgentChatItem;
+    assert.equal((swapOne(shown, next) as { partial?: boolean }).partial, true);
+  });
+});
+
+// TB-370-FIX4b (#370 x #373 overlap, gate 28c6525 §6): the userActions object threaded from
+// AgentChat -> AgentChatView -> ChatTranscript -> ItemView participates in BOTH memo
+// comparators (itemViewPropsEqual / transcriptPropsEqual), and the container memoises it
+// (chatRef + React.useMemo). One cell per comparator + one for the container memo. Render
+// counts come from the #373 probe; scaffold mirrors agent-chat-typing-render.test.ts.
+type Counts = { agent: number; transcript: number; item: number; markdown: number };
+const counts = (): Counts => ({ agent: 0, transcript: 0, item: 0, markdown: 0 });
+const probeFor = (c: Counts) => ({
+  agent: () => {
+    c.agent += 1;
+  },
+  transcript: () => {
+    c.transcript += 1;
+  },
+  item: () => {
+    c.item += 1;
+  },
+  markdown: () => {
+    c.markdown += 1;
+  },
+});
+
+const noop = () => {};
+const domUser: AgentChatItem = { kind: 'user', id: 'u1', text: 'deploy it', mode: 'run', delivery: 'delivered' };
+const domReply: AgentChatItem = { kind: 'assistant', id: 'a1', text: 'On it', streaming: false };
+const domState: AgentChatState = { ...initialAgentChatState, items: [domUser, domReply] };
+const actionsA = { onRetry: () => {}, modelChoices: [] as { providerId: string; modelId: string; label?: string }[] };
+
+const GLOBAL_KEYS = [
+  'window',
+  'document',
+  'HTMLElement',
+  'Element',
+  'Node',
+  'Document',
+  'HTMLTextAreaElement',
+  'MutationObserver',
+  'getComputedStyle',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+] as const;
+
+/** linkedom's window carries the DOM constructors the browser exposes as globals. */
+interface LinkedomWindow extends Window {
+  HTMLElement: typeof HTMLElement;
+  Element: typeof Element;
+  Node: typeof Node;
+  Document: typeof Document;
+  HTMLTextAreaElement: typeof HTMLTextAreaElement;
+  MutationObserver: typeof MutationObserver;
+  Event: typeof Event;
+}
+
+describe('TB-370-FIX4b userActions identity through ItemView / ChatTranscript / AgentChat', () => {
+  const previous: Record<string, unknown> = {};
+  let dom: LinkedomWindow;
+  let createRoot: typeof import('react-dom/client').createRoot;
+  let root: ReturnType<typeof import('react-dom/client').createRoot> | null = null;
+  let host: HTMLElement;
+  let AgentChatView: typeof import('../../../components/assistant/agent-chat').AgentChatView;
+  let restoreSeam: () => void = () => {};
+
+  before(async () => {
+    (globalThis as { React?: unknown }).React = React;
+    const parsed = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    dom = parsed.window as unknown as LinkedomWindow;
+    const g = globalThis as Record<string, unknown>;
+    for (const key of GLOBAL_KEYS) previous[key] = g[key];
+    g.window = dom;
+    g.document = dom.document;
+    g.HTMLElement = dom.HTMLElement;
+    g.Element = dom.Element;
+    g.Node = dom.Node;
+    g.Document = dom.Document;
+    g.HTMLTextAreaElement = dom.HTMLTextAreaElement;
+    g.MutationObserver = dom.MutationObserver;
+    if (!('oninput' in dom.document)) (dom.document as unknown as { oninput: null }).oninput = null;
+    const style = { getPropertyValue: () => '' };
+    g.getComputedStyle = () => style;
+    const raf = (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as unknown as number;
+    g.requestAnimationFrame = raf;
+    g.cancelAnimationFrame = (id: number) => clearTimeout(id);
+    dom.requestAnimationFrame = raf;
+    dom.cancelAnimationFrame = (id: number) => clearTimeout(id);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    host = dom.document.getElementById('root') as unknown as HTMLElement;
+    ({ createRoot } = await import('react-dom/client'));
+    ({ AgentChatView } = await import('../../../components/assistant/agent-chat'));
+    const mod = await import('../../../components/assistant/agent-chat');
+    const originals = { useAgentChat: mod.__test__.useAgentChat, useChatSendKeyMode: mod.__test__.useChatSendKeyMode };
+    restoreSeam = () => Object.assign(mod.__test__, originals);
+  });
+
+  after(async () => {
+    const current = root;
+    root = null;
+    if (current) {
+      await act(async () => {
+        current.unmount();
+      });
+    }
+    restoreSeam();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const g = globalThis as Record<string, unknown>;
+    for (const key of GLOBAL_KEYS) {
+      if (previous[key] === undefined) delete g[key];
+      else g[key] = previous[key];
+    }
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  async function mount(node: React.ReactElement) {
+    root?.unmount();
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(node);
+    });
+  }
+
+  /** Harness around the view: `bump` re-renders the parent with everything referentially
+   *  identical; `swap-actions` re-renders it with a NEW userActions object and nothing else. */
+  function viewHarness(probe: ReturnType<typeof probeFor>) {
+    return function Harness() {
+      const [tick, setTick] = React.useState(0);
+      const [actions, setActions] = React.useState(actionsA);
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', { type: 'button', 'aria-label': 'bump', onClick: () => setTick((n) => n + 1) }),
+        React.createElement('button', { type: 'button', 'aria-label': 'swap-actions', onClick: () => setActions((a) => ({ ...a })) }),
+        React.createElement(AgentChatView, {
+          phase: 'ready',
+          setupError: null,
+          state: domState,
+          draft: '',
+          onDraftChange: noop,
+          onSend: noop,
+          onSteer: noop,
+          onStop: noop,
+          onToolDecision: noop,
+          onDismissError: noop,
+          userActions: actions,
+          renderProbe: probe,
+        }),
+        React.createElement('span', { 'aria-hidden': true }, String(tick)),
+      );
+    };
+  }
+
+  it('ItemView re-renders when only the userActions prop changes and stays put when nothing changes (FIX4b itemViewPropsEqual.userActions)', async () => {
+    const seen = counts();
+    await mount(React.createElement(viewHarness(probeFor(seen))));
+    assert.equal(seen.transcript, 1);
+    assert.equal(seen.item, 2, 'both rows render on mount');
+    const mounted = { ...seen };
+
+    await act(async () => {
+      (dom.document.querySelector('[aria-label="bump"]') as HTMLButtonElement).click();
+    });
+    assert.deepEqual(seen, mounted, 'a parent re-render with identical props does not re-render any row');
+
+    await act(async () => {
+      (dom.document.querySelector('[aria-label="swap-actions"]') as HTMLButtonElement).click();
+    });
+    assert.equal(seen.item, mounted.item + 2, 'a new userActions object re-renders every row (itemViewPropsEqual)');
+  });
+
+  it('ChatTranscript re-renders when only the userActions prop changes and stays put when nothing changes (FIX4b transcriptPropsEqual.userActions)', async () => {
+    const seen = counts();
+    await mount(React.createElement(viewHarness(probeFor(seen))));
+    assert.equal(seen.transcript, 1);
+    const mounted = { ...seen };
+
+    await act(async () => {
+      (dom.document.querySelector('[aria-label="bump"]') as HTMLButtonElement).click();
+    });
+    assert.deepEqual(seen, mounted, 'identical props keep the memoised transcript frozen');
+
+    await act(async () => {
+      (dom.document.querySelector('[aria-label="swap-actions"]') as HTMLButtonElement).click();
+    });
+    assert.equal(seen.transcript, mounted.transcript + 1, 'a new userActions object re-renders the list (transcriptPropsEqual)');
+  });
+
+  it('AgentChat memoises userActions: a container re-render with a fresh chat object does not churn rows (FIX4b container memo)', async () => {
+    const seen = counts();
+    const probe = probeFor(seen);
+    const mod = await import('../../../components/assistant/agent-chat');
+    // Fresh chat OBJECT every call (the churn chatRef exists for); stable member identities,
+    // so no other container useCallback churns — the only thing that can re-render the
+    // transcript here is the userActions object losing its memo.
+    const chatFns = {
+      retry: () => undefined,
+      discard: () => undefined,
+      send: () => undefined,
+      steer: () => undefined,
+      abort: () => undefined,
+      respondToTool: () => undefined,
+      answerWidget: () => undefined,
+      dismissWidget: () => undefined,
+      clearError: () => undefined,
+      loadPrevious: () => undefined,
+    };
+    mod.__test__.useAgentChat = () => ({
+      phase: 'ready' as const,
+      setupError: null,
+      thread: null,
+      state: domState,
+      ...chatFns,
+    });
+    mod.__test__.useChatSendKeyMode = () => ['enter_sends', () => {}];
+
+    function Harness() {
+      const [tick, setTick] = React.useState(0);
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', {
+          type: 'button',
+          'aria-label': 'bump-container',
+          onClick: () => setTick((n) => n + 1),
+        }),
+        React.createElement(mod.AgentChat, { agentId: 'agent-1', agentKey: 'ada', renderProbe: probe }),
+        React.createElement('span', { 'aria-hidden': true }, String(tick)),
+      );
+    }
+    await mount(React.createElement(Harness));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.ok(seen.agent >= 1 && seen.transcript >= 1 && seen.item >= 2, 'container, transcript and rows mounted');
+    const settled = { ...seen };
+
+    await act(async () => {
+      (dom.document.querySelector('[aria-label="bump-container"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (dom.document.querySelector('[aria-label="bump-container"]') as HTMLButtonElement).click();
+    });
+    assert.ok(seen.agent >= settled.agent + 1, 'the container itself did re-render (fresh chat objects)');
+    assert.equal(seen.transcript, settled.transcript, 'userActions memo held: the transcript did not re-render');
+    assert.equal(seen.item, settled.item, 'no row re-rendered while chat state was unchanged');
+  });
+});
+
+describe('MUST-L (#370 overlap): retry-queue user fields coexist with result-wake notice fields', () => {
+  it('#L1: a retry-queued user item survives appendTaskResultWake + setNoticeResultExpansion untouched', () => {
+    const failure = {
+      category: 'network',
+      retryable: true,
+      retryAfterMs: 4000,
+      friendly: { title: 'Connection dropped', hint: 'Retrying shortly.' },
+      technical: 'stream reset',
+      partial: true,
+    };
+    const retryUser: AgentChatItem = {
+      ...user('u1', 'deploy it', 'queued'),
+      clientMessageId: 'cm-1',
+      attempts: 2,
+      nextRetryAt: 123456,
+      failure,
+    } as AgentChatItem;
+    const doneNotice = notice('n1', 'Background task done.', { taskId: 't1', runId: 'r1', resultWake: false });
+    const s0 = state([retryUser, doneNotice]);
+
+    const s1 = appendTaskResultWake(s0, { taskId: 't1', runId: 'r1' });
+    assert.notEqual(s1, s0, 'the result-wake marker appends');
+    assert.equal(s1.items[0], retryUser, '#370 retry item keeps its identity through the wake append');
+
+    const s2 = setNoticeResultExpansion(s1, 't1', { loading: false, text: 'FULL [redacted] result' });
+    assert.equal(s2.items[0], retryUser, '#370 retry item untouched by the expansion reducer');
+    const expanded = s2.items.find((i) => i.kind === 'notice' && i.id === 'n1') as Extract<AgentChatItem, { kind: 'notice' }>;
+    assert.equal(expanded.resultExpansion?.text, 'FULL [redacted] result');
+    assert.equal(expanded.resultWake, false, 'the expansion never flips the wake flag');
+    const transient = s2.items.find((i) => i.kind === 'notice' && (i as { id: string }).id.startsWith('transient-result:')) as
+      Extract<AgentChatItem, { kind: 'notice' }>;
+    assert.equal(transient.resultWake, true, 'the wake marker keeps its flag');
+    const u2 = s2.items[0] as Extract<AgentChatItem, { kind: 'user' }>;
+    assert.equal(u2.attempts, 2);
+    assert.equal(u2.clientMessageId, 'cm-1');
+    assert.equal((u2 as { failure?: unknown }).failure, failure, '#370 failure object survives by identity');
+
+    // A poll reparsing the same rows must preserve BOTH field families by identity.
+    const merged = mergeHistory(s2, reparsed(s2.items));
+    assert.equal(merged.items[0], retryUser, 'retry fields survive the poll reparse');
+    const mergedNotice = merged.items.find((i) => i.kind === 'notice' && i.id === 'n1') as Extract<AgentChatItem, { kind: 'notice' }>;
+    assert.equal(mergedNotice.resultExpansion?.text, 'FULL [redacted] result', 'expansion survives the poll reparse');
+    // Only the wake flag changes -> exactly that row is replaced (my arm), sibling identity holds.
+    const beforeFlip = s2.items.find((i) => i.kind === 'notice' && (i as { id: string }).id === 'n1');
+    const flipped = mergeHistory(s2, reparsed(s2.items.map((i) => (i.kind === 'notice' && (i as { id: string }).id === 'n1' ? { ...i, resultWake: true } : i))));
+    assert.notEqual(flipped.items.find((i) => i.kind === 'notice' && (i as { id: string }).id === 'n1'), beforeFlip,
+      'resultWake-only change replaces the row');
+    assert.equal(flipped.items[0], retryUser, 'the notice flip never churns the retry item');
   });
 });

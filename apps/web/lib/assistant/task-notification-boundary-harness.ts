@@ -93,6 +93,11 @@ let liveUserSession: { getCurrentRunId(): string | null | undefined } | null = n
 export async function startRedisObserver(): Promise<void> {
   if (redisObserver) return;
   redisObserver = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: null });
+  // TB-370-FIX4b: observe connection errors instead of leaving them unattributed — an
+  // EventEmitter 'error' with no listener can abort the whole TAP child mid-line (the
+  // CI exit-1-no-not-ok class). ioredis reconnects on its own; the cell's waitFor asserts
+  // the real condition, so a blip must not be able to silently kill the run.
+  redisObserver.on('error', (err: unknown) => tnTrace('redisObserver:error', { err: String(err) }));
   redisObserver.on('pmessage', (_pattern: string, channel: string, message: string) => {
     try {
       const payload = JSON.parse(message) as { type?: string; [k: string]: unknown };
@@ -208,6 +213,7 @@ export async function assertBoundaryPrerequisites(): Promise<void> {
     throw new Error('TN prerequisite failed: DATABASE_URL points at the closed-port CI sentinel. Not skipped.');
   }
   admin = new Redis(redisUrl, { maxRetriesPerRequest: 1, connectTimeout: 8_000 });
+  admin.on('error', (err: unknown) => tnTrace('harness-admin:error', { err: String(err) }));
   if ((await admin.ping()) !== 'PONG') throw new Error('TN prerequisite failed: Redis PING failed. Not skipped.');
   for (const table of ['companies', 'agents', 'chat_tasks', 'assistant_active_threads', 'llm_providers']) {
     try {
@@ -1394,6 +1400,7 @@ export async function bridgeStart(opts: Record<string, unknown> = {}): Promise<v
   if (control === 'C-ACK') {
     extra.createSubscriber = () => {
       const r = new Redis(process.env.REDIS_URL as string, { maxRetriesPerRequest: 1 });
+      r.on('error', (err: unknown) => tnTrace('ackMutantSubscriber:error', { err: String(err) }));
       ackMutantSubscriber = r;
       r.psubscribe = (async () => undefined) as typeof r.psubscribe;
       return r;
@@ -1465,6 +1472,7 @@ export function bridgeCurrentHandle() {
 
 export async function withPsubscribeFailure<T>(fn: () => Promise<T> | T, message = 'injected ACK failure'): Promise<T> {
   const probe = new Redis(process.env.REDIS_URL as string, { lazyConnect: true });
+  probe.on('error', (err: unknown) => tnTrace('psubscribeProbe:error', { err: String(err) }));
   const proto = Object.getPrototypeOf(probe) as { psubscribe: (...args: unknown[]) => unknown };
   const original = proto.psubscribe;
   proto.psubscribe = async function failing() {
@@ -1480,6 +1488,7 @@ export async function withPsubscribeFailure<T>(fn: () => Promise<T> | T, message
 
 export async function withAckGate<T>(fn: () => Promise<T>, gate: Promise<void>): Promise<T> {
   const probe = new Redis(process.env.REDIS_URL as string, { lazyConnect: true });
+  probe.on('error', (err: unknown) => tnTrace('ackGateProbe:error', { err: String(err) }));
   const proto = Object.getPrototypeOf(probe) as { psubscribe: (...args: unknown[]) => unknown };
   const original = proto.psubscribe;
   proto.psubscribe = async function gated(this: unknown, ...args: unknown[]) {

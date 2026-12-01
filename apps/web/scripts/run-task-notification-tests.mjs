@@ -164,6 +164,25 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
 
   const tap = parseTap(combined);
+  // TB-370-FIX4b (CI run 46456672514): the TAP child died mid-cell with exit 1 and NO
+  // `not ok` — the runner printed nothing about HOW the child died. Always attribute the
+  // child outcome: exit code, signal, and the stderr tail, so an abort-before-flush is
+  // distinguishable from a real cell failure in the CI log itself.
+  if ((result.status ?? 1) !== 0 || result.signal) {
+    const stderrTail = (result.stderr ?? '').split(/\r?\n/).slice(-14).join('\n').trim();
+    const lastTap = (combined.match(/^(?:ok|not ok) \d+ - .*$/gm) ?? []).slice(-1)[0] ?? '(no TAP verdict)';
+    console.error(
+      `TN-CHILD: tsx child status=${result.status ?? 'null'} signal=${result.signal ?? 'none'} ` +
+        `stdoutBytes=${(result.stdout ?? '').length} stderrBytes=${(result.stderr ?? '').length} lastTAPVerdict="${lastTap}"`,
+    );
+    if (tap.failed.length === 0 && !result.signal) {
+      console.error(
+        'TN-CHILD: abort-before-flush pattern — non-zero child with zero not-ok verdicts and no signal ' +
+          '(unhandled EventEmitter error / hard abort kills the child before the TAP reporter flushes).',
+      );
+    }
+    if (stderrTail) console.error(`TN-CHILD stderr tail:\n${stderrTail}`);
+  }
   if (outDir) writeFileSync(join(outDir, 'tap-summary.json'), JSON.stringify(tap, null, 2));
 
   if (tap.duplicates.length) {
