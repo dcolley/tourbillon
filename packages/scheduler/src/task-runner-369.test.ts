@@ -179,7 +179,11 @@ describe('task-runner-369', () => {
         const event = await taskRunSettleProgressEvent({
           ...base,
           settle: 'done',
-          resultText: FILL.repeat(7995) + '!' + secret + ' ok done.',
+          // Spaced fill (length-preserving): a whitespace-free 7995-char run would be
+          // one giant trailing word, which the MUST-M2 window guard legitimately drops
+          // entirely. The cell's real subject — the key straddling the 8000 cut — is
+          // untouched: secret still starts at index 7996.
+          resultText: ('o '.repeat(3997) + 'o') + '!' + secret + ' ok done.',
           readTaskState: async () => null,
         });
         assert.ok(event.detail);
