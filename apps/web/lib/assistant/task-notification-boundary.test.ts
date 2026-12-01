@@ -1559,6 +1559,10 @@ test('TN-TB369-XTENANT-DENIED', { timeout: 90_000 }, async (t) => {
     recordVerdict('TN-TB369-XTENANT-DENIED', 'RED', err instanceof Error ? err.message : String(err));
     throw err;
   } finally {
+    setChatTaskProgressPublisher(null);
+    await f.cleanup();
+  }
+});
 
 /* ══ TB-364 (PR #370) task-notification cells — gate d893892 §2/§4.3 ════════════════
  * Seven TN-TB364-* cells over REAL Postgres + Redis (contract §7): the failed/waiting/
