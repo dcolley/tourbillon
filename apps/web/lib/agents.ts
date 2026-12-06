@@ -49,8 +49,9 @@ import {
 import { getActiveCompany } from './company';
 import { getCompanyDefaultLlmProviderRecord } from './llm-providers';
 import type { AgentAvatarConfig } from '@tourbillon/shared/agent-avatar';
-import { hermesHarnessBindSchema } from '@tourbillon/shared/hermes-harness';
-import { opencodeHarnessBindSchema } from '@tourbillon/shared/opencode-harness';
+import { hermesHarnessBindSchema, isHermesHarnessBind } from '@tourbillon/shared/hermes-harness';
+import { opencodeHarnessBindSchema, isOpencodeHarnessBind } from '@tourbillon/shared/opencode-harness';
+import { externalHarnessKindFromAgentFields } from '@tourbillon/shared/harness-agent';
 import { invalidateChatControllerForAgent } from './chat';
 import { clearIdleThreadOnRuntimeSwitch } from '@tourbillon/mastra';
 import {
@@ -417,6 +418,16 @@ export async function cloneAgent(input: CloneAgentInput): Promise<Agent> {
     delete runtimeConfig.searxngApiKey;
   }
 
+  // #281: an external-harness bind's apiToken is a credential too — same policy as the
+  // runtimeConfig secrets above. The clone re-enters it on its Connection tab.
+  const adapterConfig = structuredClone((source.adapterConfig ?? {}) as Record<string, unknown>);
+  if (
+    !copyCredentials &&
+    (isHermesHarnessBind(adapterConfig) || isOpencodeHarnessBind(adapterConfig))
+  ) {
+    delete adapterConfig.apiToken;
+  }
+
   const [created] = await db
     .insert(agents)
     .values({
@@ -428,7 +439,7 @@ export async function cloneAgent(input: CloneAgentInput): Promise<Agent> {
       urlKey,
       reportsToId: source.reportsToId,
       adapterType: source.adapterType,
-      adapterConfig: structuredClone(source.adapterConfig ?? {}),
+      adapterConfig,
       providerId: source.providerId,
       modelId: source.modelId,
       instructionsBundleSoulMd: source.instructionsBundleSoulMd,
@@ -449,6 +460,39 @@ export async function cloneAgent(input: CloneAgentInput): Promise<Agent> {
   await seedAgentSkillsFromTemplates(source.companyId, urlKey);
 
   return created;
+}
+
+/**
+ * #281 — Connection-tab save. Only external harness agents have a connection to edit;
+ * blank apiToken keeps the stored token; switching to local mode drops it. Writes
+ * adapterConfig only — identity, wake policy, and toolsets stay as they are.
+ */
+export async function updateAgentHarnessConnection(
+  agentId: string,
+  input: CreateAgentHarnessInput,
+): Promise<Agent> {
+  const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
+  if (!agent) throw new AgentValidationError('Agent not found.');
+  if (!externalHarnessKindFromAgentFields(agent.adapterType, agent.adapterConfig)) {
+    throw new AgentValidationError('Only external harness agents have a connection to edit.');
+  }
+
+  const stored = (agent.adapterConfig ?? {}) as Record<string, unknown>;
+  const storedToken = typeof stored.apiToken === 'string' && stored.apiToken ? stored.apiToken : undefined;
+  const merged: CreateAgentHarnessInput = {
+    ...input,
+    apiToken:
+      input.mode === 'remote' ? input.apiToken?.trim() || storedToken : undefined,
+  };
+  const bind = buildHarnessBindForCreate(merged);
+
+  const [updated] = await db
+    .update(agents)
+    .set({ adapterConfig: bind, updatedAt: new Date() })
+    .where(eq(agents.id, agentId))
+    .returning();
+  if (!updated) throw new AgentValidationError('Agent not found.');
+  return updated;
 }
 
 export async function updateAgentRuntimeConfig(
