@@ -21,6 +21,7 @@ import {
   resolveAdapterFieldsForRuntime,
   parseAgentRuntimeType,
   isHarnessAdapter,
+  HARNESS_ADAPTER_TYPE,
   defaultAgentAdapterType,
   applyModelSettingsPatch,
   parseAgentModelSettings,
@@ -48,6 +49,8 @@ import {
 import { getActiveCompany } from './company';
 import { getCompanyDefaultLlmProviderRecord } from './llm-providers';
 import type { AgentAvatarConfig } from '@tourbillon/shared/agent-avatar';
+import { hermesHarnessBindSchema } from '@tourbillon/shared/hermes-harness';
+import { opencodeHarnessBindSchema } from '@tourbillon/shared/opencode-harness';
 import { invalidateChatControllerForAgent } from './chat';
 import { clearIdleThreadOnRuntimeSwitch } from '@tourbillon/mastra';
 import {
@@ -132,6 +135,16 @@ function isValidUrlKey(urlKey: string): boolean {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(urlKey);
 }
 
+export interface CreateAgentHarnessInput {
+  kind: 'hermes' | 'opencode';
+  mode: 'local' | 'remote';
+  command?: string;
+  localBaseUrl?: string;
+  harnessBaseUrl?: string;
+  apiToken?: string;
+  callbackBaseUrl?: string;
+}
+
 export interface CreateAgentInput {
   name: string;
   title: string;
@@ -143,6 +156,8 @@ export interface CreateAgentInput {
   instructionsBundleAgentsMd?: string;
   runtimeType?: AgentRuntimeType;
   codeExecutionEnabled?: boolean;
+  /** When present, the agent is an external-harness agent bound to this connection. */
+  harness?: CreateAgentHarnessInput;
 }
 
 function normalizeInstructionField(value: string | undefined | null): string | null {
@@ -179,6 +194,29 @@ async function newAgentProviderForCompany(companyId: string) {
     }
     throw err;
   }
+}
+
+/** Validate a raw harness bind against the matching shipped schema (#281). */
+function parseHarnessBindOrThrow(raw: Record<string, unknown>): Record<string, unknown> {
+  const schema =
+    raw.harness === 'hermes' ? hermesHarnessBindSchema : raw.harness === 'opencode' ? opencodeHarnessBindSchema : null;
+  if (!schema) throw new AgentValidationError('Harness must be Hermes or OpenCode.');
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new AgentValidationError(issue?.message || 'Invalid harness connection.');
+  }
+  return parsed.data;
+}
+
+/** Build + validate the adapterConfig bind for an external-harness agent at create time. */
+function buildHarnessBindForCreate(harness: CreateAgentHarnessInput): Record<string, unknown> {
+  const raw: Record<string, unknown> = { harness: harness.kind, mode: harness.mode };
+  for (const key of ['command', 'localBaseUrl', 'harnessBaseUrl', 'apiToken', 'callbackBaseUrl'] as const) {
+    const value = harness[key]?.trim();
+    if (value) raw[key] = value;
+  }
+  return parseHarnessBindOrThrow(raw);
 }
 
 export async function createAgent(input: CreateAgentInput): Promise<Agent> {
@@ -221,6 +259,38 @@ export async function createAgent(input: CreateAgentInput): Promise<Agent> {
       where: and(eq(agents.id, input.reportsToId), eq(agents.companyId, companyId)),
     });
     if (!manager) throw new AgentValidationError('Reports-to agent not found in this company.');
+  }
+
+  // #281: external-harness agents connect directly to Hermes/OpenCode. They keep identity,
+  // wake defaults, and role toolsets (for the callback capability gate), but no provider,
+  // model, instructions, skills, or code execution. The bind lives in adapterConfig jsonb.
+  if (input.harness?.kind) {
+    const bind = buildHarnessBindForCreate(input.harness);
+    const [createdExternal] = await db
+      .insert(agents)
+      .values({
+        companyId,
+        name,
+        title,
+        role,
+        urlKey,
+        reportsToId: input.reportsToId ?? null,
+        assignedSkills: [],
+        assignedToolsets: (ROLE_DEFAULT_TOOLSETS[role] ?? []).filter((id) => id !== 'code-execution'),
+        providerId: null,
+        modelId: null,
+        adapterType: HARNESS_ADAPTER_TYPE,
+        adapterConfig: bind,
+        status: 'active',
+        runtimeConfig: {
+          ...DEFAULT_RUNTIME_CONFIG,
+          assignedTools: ROLE_DEFAULT_ASSIGNED_TOOLS[role] ?? [],
+        },
+        instructionsBundleSoulMd: null,
+        instructionsBundleAgentsMd: null,
+      })
+      .returning();
+    return createdExternal;
   }
 
   const defaultProvider = await newAgentProviderForCompany(companyId);
