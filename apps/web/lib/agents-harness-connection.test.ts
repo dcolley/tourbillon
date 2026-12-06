@@ -15,6 +15,13 @@ let insertPayloads: Row[];
 let updateAgentHarnessConnection: typeof import('./agents').updateAgentHarnessConnection;
 let cloneAgent: typeof import('./agents').cloneAgent;
 let AgentValidationError: typeof import('./agents').AgentValidationError;
+let updateAgentModelSettings: typeof import('./agents').updateAgentModelSettings;
+let updateAgentCapabilities: typeof import('./agents').updateAgentCapabilities;
+let updateAgentCodeExecution: typeof import('./agents').updateAgentCodeExecution;
+let updateAgentInstructions: typeof import('./agents').updateAgentInstructions;
+let updateAgentModel: typeof import('./agents').updateAgentModel;
+let updateAgentBudget: typeof import('./agents').updateAgentBudget;
+let updateAgentObservationalMemory: typeof import('./agents').updateAgentObservationalMemory;
 
 const HERMES_REMOTE_ROW: Row = {
   id: 'agent-1',
@@ -50,7 +57,10 @@ describe('#281 updateAgentHarnessConnection', () => {
           companies: {},
           activityLog: {},
           assertLlmProviderEnabledForCompany: async () => {},
-          updateAgentRuntimeConfigKeys: async () => {},
+          updateAgentRuntimeConfigKeys: async (_id: string, _merge: unknown, rowCols: Row) => {
+            setPayloads.push(rowCols ?? {});
+            return { id: 'agent-1' };
+          },
           db: {
             query: {
               companies: { findFirst: async () => ({ id: 'company-1' }) },
@@ -97,7 +107,18 @@ describe('#281 updateAgentHarnessConnection', () => {
       }
       return originalRequire.apply(this, arguments as unknown as [string]);
     };
-    ({ updateAgentHarnessConnection, cloneAgent, AgentValidationError } = await import('./agents'));
+    ({
+      updateAgentHarnessConnection,
+      cloneAgent,
+      AgentValidationError,
+      updateAgentModelSettings,
+      updateAgentCapabilities,
+      updateAgentCodeExecution,
+      updateAgentInstructions,
+      updateAgentModel,
+      updateAgentBudget,
+      updateAgentObservationalMemory,
+    } = await import('./agents'));
   });
 
   beforeEach(() => {
@@ -247,5 +268,57 @@ describe('#281 cloneAgent harness credentials', () => {
     await cloneAgent({ ...cloneInput, copyCredentials: false });
     const cfg = insertPayloads[0].adapterConfig as Row;
     assert.deepEqual(cfg, { someKey: 'value' });
+  });
+});
+
+describe('#281 native-surface guards', () => {
+  beforeEach(() => {
+    findQueue = [];
+    setPayloads = [];
+    insertPayloads = [];
+  });
+
+  const refuses = async (label: string, call: () => Promise<unknown>) => {
+    findQueue = [{ ...HERMES_REMOTE_ROW }];
+    await assert.rejects(
+      call,
+      (err: unknown) =>
+        err instanceof AgentValidationError && /External harness agents do not support/.test(err.message),
+      label,
+    );
+    assert.deepEqual(setPayloads, [], `${label} must not write`);
+  };
+
+  it('rejects every hidden native surface for an external agent', async () => {
+    await refuses('model settings', () => updateAgentModelSettings('agent-1', {}));
+    await refuses(
+      'capabilities',
+      () => updateAgentCapabilities('agent-1', { toolsets: [], assignedTools: [], assignedSkills: [] }),
+    );
+    await refuses(
+      'code execution',
+      () => updateAgentCodeExecution('agent-1', { runtimeType: 'agent', codeExecutionEnabled: false }),
+    );
+    await refuses('instructions', () => updateAgentInstructions('agent-1', { soulMd: 'x' }));
+    await refuses('model', () => updateAgentModel('agent-1', { modelId: 'm' }));
+    await refuses('budget', () => updateAgentBudget('agent-1', { budgetMonthlyTokens: 100, enforce: true }));
+    await refuses('om', () => updateAgentObservationalMemory('agent-1', { mode: 'on' }));
+  });
+
+  it('the runtime switch cannot wipe a stored bind', async () => {
+    findQueue = [{ ...HERMES_REMOTE_ROW }];
+    await assert.rejects(
+      () => updateAgentCodeExecution('agent-1', { runtimeType: 'harness', codeExecutionEnabled: true }),
+      (err: unknown) => err instanceof AgentValidationError,
+    );
+    assert.deepEqual(setPayloads, []);
+  });
+
+  it('native agents are unaffected by the guards', async () => {
+    findQueue = [{ ...HERMES_REMOTE_ROW, adapterType: 'lmstudio', adapterConfig: {} }];
+    const updated = await updateAgentBudget('agent-1', { budgetMonthlyTokens: 5000, enforce: false });
+    assert.ok(updated);
+    assert.equal(setPayloads.length, 1);
+    assert.equal(setPayloads[0].budgetMonthlyTokens, 5000);
   });
 });

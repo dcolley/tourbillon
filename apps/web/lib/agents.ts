@@ -220,6 +220,18 @@ function buildHarnessBindForCreate(harness: CreateAgentHarnessInput): Record<str
   return parseHarnessBindOrThrow(raw);
 }
 
+/**
+ * #281: server-side counterpart to hiding the native-only tabs. External harness
+ * agents have no provider/model settings, tool allow-list, budgets, or instruction
+ * bundles — a write to those surfaces must fail loudly, not silently mutate. This
+ * also closes the footgun where updateAgentCodeExecution would wipe a stored bind.
+ */
+function assertNotExternalHarness(agent: { adapterType: string; adapterConfig: unknown }, surface: string): void {
+  if (externalHarnessKindFromAgentFields(agent.adapterType, agent.adapterConfig)) {
+    throw new AgentValidationError(`External harness agents do not support ${surface}.`);
+  }
+}
+
 export async function createAgent(input: CreateAgentInput): Promise<Agent> {
   const name = input.name?.trim();
   const title = input.title?.trim();
@@ -578,6 +590,7 @@ export async function updateAgentModelSettings(
 ): Promise<Agent> {
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  assertNotExternalHarness(agent, 'model settings');
 
   const current = agent.runtimeConfig as AgentRuntimeConfig;
   const merged = applyModelSettingsPatch(current.model, patch);
@@ -649,6 +662,7 @@ export async function updateAgentCapabilities(
 ): Promise<Agent> {
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  assertNotExternalHarness(agent, 'capability editing');
 
   const company = await db.query.companies.findFirst({
     where: eq(companies.id, agent.companyId),
@@ -842,6 +856,9 @@ export async function updateAgentCodeExecution(
 ): Promise<Agent> {
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  // #281: an external bind lives in adapterConfig — the runtime switch below rewrites
+  // adapterConfig wholesale, so it must never run against an external harness agent.
+  assertNotExternalHarness(agent, 'runtime or code-execution changes');
 
   const runtimeType = parseAgentRuntimeType(input.runtimeType);
   if (!runtimeType) throw new AgentValidationError('Invalid runtime type.');
@@ -926,6 +943,7 @@ export async function updateAgentInstructions(
 ): Promise<Agent> {
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  assertNotExternalHarness(agent, 'instruction bundles — the harness owns the prompt');
 
   const patch: {
     instructionsBundleSoulMd?: string | null;
@@ -1188,6 +1206,7 @@ export async function updateAgentModel(
 
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  assertNotExternalHarness(agent, 'model changes — the harness runs its own model');
 
   const patch: {
     modelId: string;
@@ -1220,6 +1239,7 @@ export async function updateAgentBudget(
 ): Promise<Agent> {
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  assertNotExternalHarness(agent, 'budget enforcement');
 
   const budgetMonthlyTokens = input.budgetMonthlyTokens;
   if (!Number.isInteger(budgetMonthlyTokens) || budgetMonthlyTokens < 0) {
@@ -1255,6 +1275,7 @@ export async function updateAgentObservationalMemory(
 ): Promise<Agent> {
   const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
   if (!agent) throw new AgentValidationError('Agent not found.');
+  assertNotExternalHarness(agent, 'observational memory');
 
   // Validate mode
   if (!['inherit', 'off', 'on'].includes(input.mode)) {
