@@ -303,32 +303,42 @@ describe('#112 vault OAuth state (real PG)', () => {
   });
 
   it('clock: exp-1s ok path reaches exchange; now>=exp → state_expired', async () => {
-    const auth = await boardSessionAuth();
-    for (const part of auth.cookie!.split(';')) {
-      const [n, ...rest] = part.trim().split('=');
-      if (n) ctxCookies.set(n, rest.join('='));
-    }
-    const soon = buildOAuthState({ serverId: 'github-mcp', scope: 'company', companyId: 'company-a' }, Date.now() - 599_000)!;
-    await recordOAuthNonce(soon.nonce, soon.expiresAt);
-    ctxCookies.set(oauthNonceCookieName('company-a'), soon.nonce);
-    const soonRes = await doCallback(`code=ok&state=${encodeURIComponent(soon.state)}`, { host: '127.0.0.1' });
-    assert.equal(soonRes.headers.get('location'), '/settings?connected=github-mcp', `soon → ${soonRes.status} ${soonRes.headers.get('location')}`);
+    // Freeze the shared clock. Wall-clock `Date.now()-599_000` only leaves 1–1000ms
+    // before `exp`, and the callback's DB work can cross that second. Consume then
+    // refuses the row and the route reports state_already_used. A fixed clock keeps
+    // the exp-1s success path and the exp boundary deterministic.
+    const now = 1_700_000_200_000;
+    env.TB112_NOW_MS = String(now);
+    try {
+      const auth = await boardSessionAuth();
+      for (const part of auth.cookie!.split(';')) {
+        const [n, ...rest] = part.trim().split('=');
+        if (n) ctxCookies.set(n, rest.join('='));
+      }
+      const soon = buildOAuthState({ serverId: 'github-mcp', scope: 'company', companyId: 'company-a' }, now - 599_000)!;
+      await recordOAuthNonce(soon.nonce, soon.expiresAt);
+      ctxCookies.set(oauthNonceCookieName('company-a'), soon.nonce);
+      const soonRes = await doCallback(`code=ok&state=${encodeURIComponent(soon.state)}`, { host: '127.0.0.1' });
+      assert.equal(soonRes.headers.get('location'), '/settings?connected=github-mcp', `soon → ${soonRes.status} ${soonRes.headers.get('location')}`);
 
-    await seed();
-    const auth2 = await boardSessionAuth();
-    for (const part of auth2.cookie!.split(';')) {
-      const [n, ...rest] = part.trim().split('=');
-      if (n) ctxCookies.set(n, rest.join('='));
+      await seed();
+      const auth2 = await boardSessionAuth();
+      for (const part of auth2.cookie!.split(';')) {
+        const [n, ...rest] = part.trim().split('=');
+        if (n) ctxCookies.set(n, rest.join('='));
+      }
+      const expired = buildOAuthState({ serverId: 'github-mcp', scope: 'company', companyId: 'company-a' }, now - 600_000)!;
+      await recordOAuthNonce(expired.nonce, expired.expiresAt);
+      ctxCookies.set(oauthNonceCookieName('company-a'), expired.nonce);
+      const before = await snap();
+      assert.equal((await doCallback(`code=ok&state=${encodeURIComponent(expired.state)}`, { host: '127.0.0.1' })).headers.get('location'), '/settings?oauth_error=state_expired');
+      assert.equal(exchanges, 0);
+      // verification row may still exist (not consumed) — exchange must be 0
+      assert.equal(exchanges, 0);
+      void before;
+    } finally {
+      delete env.TB112_NOW_MS;
     }
-    const expired = buildOAuthState({ serverId: 'github-mcp', scope: 'company', companyId: 'company-a' }, Date.now() - 600_000)!;
-    await recordOAuthNonce(expired.nonce, expired.expiresAt);
-    ctxCookies.set(oauthNonceCookieName('company-a'), expired.nonce);
-    const before = await snap();
-    assert.equal((await doCallback(`code=ok&state=${encodeURIComponent(expired.state)}`, { host: '127.0.0.1' })).headers.get('location'), '/settings?oauth_error=state_expired');
-    assert.equal(exchanges, 0);
-    // verification row may still exist (not consumed) — exchange must be 0
-    assert.equal(exchanges, 0);
-    void before;
   });
 
   it('cross-company and archived agent denied before exchange', async () => {

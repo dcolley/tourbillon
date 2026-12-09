@@ -159,11 +159,11 @@ export function clearKnownSecrets(): void {
 }
 
 /**
- * Redact secret material from technical text, THEN clamp to TECHNICAL_MAX_CHARS.
- * Never blanks ordinary text: a string without secret material passes through unchanged
- * apart from the cap (MUST-7 / M11).
+ * Secret substitution only. Does not clamp. `redactErrorText` clamps technical
+ * notices to TECHNICAL_MAX_CHARS; a stored task result uses this and its own cap
+ * (PTTP-4, about 8000) so a long result is not cut to 2000.
  */
-export function redactErrorText(text: string): string {
+export function redactSecrets(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return '';
   let out = text;
   // TB-370-FIX3 (MUST-2/S3): lazily built lowercased copy for the case-insensitive probes.
@@ -203,8 +203,45 @@ export function redactErrorText(text: string): string {
   for (const known of knownSecretValues) {
     if (out.includes(known)) out = out.split(known).join(REDACTED);
   }
+  return out;
+}
+
+/**
+ * RB-4 (rev3) margin: the input window handed to the redactor extends this many
+ * characters PAST the cap, so a secret straddling the cut is seen in full and
+ * replaced BEFORE the cut is taken. Must exceed the longest secret shape.
+ */
+export const REDACT_MARGIN_CHARS = 1024;
+
+/**
+ * RB-4 (rev3): bound the input with a margin, REDACT, THEN cut —
+ * `clamp(redact(raw.slice(0, cap + margin)), cap)`. Registered known-secret values
+ * are matched on the margined window, so nothing that was redacted can have its
+ * prefix restored by the cut (the old slice-first order let a straddling key leak
+ * below the rule's minimum length).
+ */
+export function redactThenClamp(text: string, cap: number, margin: number = REDACT_MARGIN_CHARS): string {
+  if (typeof text !== 'string' || text.length === 0) return '';
+  // MUST-M2: when the text extends past the window, a secret STRADDLING the window end
+  // is cut mid-token — redaction cannot match the truncated prefix and the later clamp
+  // would expose it. Drop the trailing non-whitespace run of the window first: a token
+  // that cannot be redacted cannot be kept.
+  const end = cap + margin;
+  let window = text.slice(0, end);
+  if (text.length > end && !/\s/.test(text[end])) window = window.replace(/\S+$/, '');
+  const bounded = redactSecrets(window);
+  return bounded.length > cap ? bounded.slice(0, cap) : bounded;
+}
+
+/**
+ * Redact secret material from technical text, THEN clamp to TECHNICAL_MAX_CHARS.
+ * Never blanks ordinary text: a string without secret material passes through unchanged
+ * apart from the cap (MUST-7 / M11).
+ */
+export function redactErrorText(text: string): string {
+  const out = redactSecrets(text);
   if (out.length > TECHNICAL_MAX_CHARS) {
-    out = `${out.slice(0, TECHNICAL_MAX_CHARS)}${TRUNCATION_MARKER}`;
+    return `${out.slice(0, TECHNICAL_MAX_CHARS)}${TRUNCATION_MARKER}`;
   }
   return out;
 }

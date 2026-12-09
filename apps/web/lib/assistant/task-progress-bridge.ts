@@ -260,6 +260,38 @@ export interface DeliverDeps {
    * wakes instead — a second reply is the bug this closes).
    */
   getChatAgent?(agent: TaskProgressAgentRecord): Promise<PersistSignalAgent | null>;
+  /**
+   * PTTP-4 (#369): request context for a waking queueSignal. Production uses
+   * `taskWakeRequestContext` so the turn's threadId is set. Fakes omit it.
+   */
+  requestContextFor?(
+    agent: TaskProgressAgentRecord,
+    threadId: string,
+  ): Promise<unknown> | unknown;
+}
+
+/**
+ * PTTP-4 (#369): the chat request context a task-completion wake must carry.
+ * `createChatRequestContext(agent, { threadId })` is what keeps threadId non-null
+ * on both queue paths (the live session and the origin-bound session).
+ */
+export async function taskWakeRequestContext(agent: Agent, threadId: string) {
+  const { createChatRequestContext } = await import('@/lib/chat');
+  return createChatRequestContext(agent, { threadId });
+}
+
+/**
+ * The function `realDeliver` passes as `requestContextFor`. Tests call this,
+ * not a source regex, so a hard-coded thread id or a dropped argument fails.
+ */
+function identityContext<T>(ctx: T): T {
+  return ctx;
+}
+
+export function productionRequestContextFor(agent: Agent | TaskProgressAgentRecord, threadId: string) {
+  return identityContext(
+    taskWakeRequestContext(agent as ChatAgentSeam as Agent, threadId),
+  );
 }
 
 /**
@@ -329,10 +361,13 @@ export function createDeliver(deps: DeliverDeps) {
     }
     const scope = aguiSessionScope(agent);
     const controller = await deps.getOrCreateChatController(agent);
+    // Both wake paths (live session queueConciergeSignal, origin session queueSignal)
+    // get the same request context so threadId is not null on the woken turn.
+    const requestContext = await deps.requestContextFor?.(agent, threadId);
     const userSession = await controller.getSessionByResource(resourceId, scope);
     if (userSession && userSession.thread.getId() === threadId) {
       // Same-thread fast path: one shared queue with the human's queued follow-ups.
-      await queueTaskProgressSignal(userSession, payload);
+      await queueTaskProgressSignal(userSession, payload, requestContext);
       return true;
     }
     // Origin-bound distinct session (never touch the user session's thread, idle or busy).
@@ -342,7 +377,7 @@ export function createDeliver(deps: DeliverDeps) {
       threadId,
     });
     if (!originSession) return false;
-    await queueTaskProgressSignal(originSession, payload);
+    await queueTaskProgressSignal(originSession, payload, requestContext);
     return true;
   };
 }
@@ -412,6 +447,7 @@ export const realDeliver = createDeliver({
   // TB-363 (MUST-4): persist-without-wake path — the chat Agent through the same barrel seam.
   getChatAgent: async (agent) =>
     (await import('@/lib/chat')).getOrCreateChatAgent(agent as ChatAgentSeam as Agent),
+  requestContextFor: (agent, threadId) => productionRequestContextFor(agent, threadId),
 });
 
 // ─── redis single-consumer claim (S2) ──────────────────────────────────────────────────────
@@ -533,7 +569,7 @@ export function buildTaskProgressBridgeDeps(wiring: TaskProgressBridgeWiring = {
     getAgent: wiring.getAgent ?? getAgent,
     getTaskOrigin: wiring.getTaskOrigin ?? ((event) => getTaskOriginFromDb(event)),
     deliver: wiring.deliver ?? realDeliver,
-    notify: wiring.notify ?? ((event, threadId) => publishTaskProgressNoticeOnSse(event, threadId)),
+    notify: wiring.notify ?? ((event, threadId, info) => publishTaskProgressNoticeOnSse(event, threadId, info)),
     claimEvent: (event) => claimClient.claim(taskProgressClaimKey(event), TASK_PROGRESS_CLAIM_TTL_SECONDS),
     unclaim: claimClient.unclaim
       ? async (event) => {
@@ -589,10 +625,29 @@ export function createOwnedNoticePublisher(
 /** Lazily-created process-wide notice publisher (production path; tests inject `notify`). */
 let defaultNoticeClient: { publish(channel: string, message: string): Promise<number>; quit(): Promise<void> } | null = null;
 
-export async function publishTaskProgressNoticeOnSse(event: TaskProgressEvent, threadId: string): Promise<void> {
-  const { TASK_PROGRESS_NOTICE_SSE_TYPE } = await import('@tourbillon/shared/types');
+export async function publishTaskProgressNoticeOnSse(
+  event: TaskProgressEvent,
+  threadId: string,
+  info?: { resultWake?: boolean },
+): Promise<void> {
   defaultNoticeClient ??= createOwnedNoticePublisher();
-  const payload = JSON.stringify({
+  const payload = JSON.stringify(await taskProgressNoticePoke(event, threadId, info));
+  await defaultNoticeClient.publish(`sse:${event.companyId}`, payload);
+}
+
+/**
+ * PTTP-4 (TB-384 MUST-O): the poke wire shape, as a pure function so the REAL producer is
+ * pinnable in CI. A transient done-with-result carries `resultWake` (+ `taskId`): no notice
+ * row was stored for it, so the live client's only path to the busy marker is this poke
+ * through `handleTaskNotice` → `chat-state.appendTaskResultWake`.
+ */
+export async function taskProgressNoticePoke(
+  event: TaskProgressEvent,
+  threadId: string,
+  info?: { resultWake?: boolean },
+): Promise<Record<string, unknown>> {
+  const { TASK_PROGRESS_NOTICE_SSE_TYPE } = await import('@tourbillon/shared/types');
+  return {
     type: TASK_PROGRESS_NOTICE_SSE_TYPE,
     companyId: event.companyId,
     agentId: event.agentId,
@@ -600,8 +655,8 @@ export async function publishTaskProgressNoticeOnSse(event: TaskProgressEvent, t
     runId: event.runId,
     stage: event.stage,
     threadId,
-  });
-  await defaultNoticeClient.publish(`sse:${event.companyId}`, payload);
+    ...(info?.resultWake ? { resultWake: true, taskId: event.chatTaskId } : {}),
+  };
 }
 
 /**

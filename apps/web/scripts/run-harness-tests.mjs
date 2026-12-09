@@ -77,6 +77,13 @@ export const HARNESS_TEST_FILES = [
   'components/assistant/agent-chat-composer-live.test.ts',
   'components/assistant/agent-dms-hook-identity.test.ts',
   'components/assistant/agent-chat-keystroke-latency.test.ts',
+  // PTTP-4 (#369): result persisted, redacted wake payload + threadId, busy row.
+  'lib/assistant/task-result-wake.test.ts',
+  'lib/assistant/task-result-busy.test.ts',
+  // PTTP-4 (#369): notice result DOM, and the production wake context key set.
+  'components/assistant/agent-chat-notice-result-render.test.ts',
+  'app/api/chat/tasks-result/route-result.test.ts',
+  'lib/assistant/task-progress-bridge-tb369.test.ts',
   // TB-386 (Test PROVISIONAL HOLD, MUST-1/2/3/4/6/7): the #385 heartbeat header badge
   // suite — colours/pulse/label (was unpinned), the poller (interval, terminal stops
   // incl. timed_out, timer cleanup, fetch-error), and the page-header placement +
