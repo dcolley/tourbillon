@@ -317,7 +317,7 @@ export const getMyTaskTool = createTool({
     'Read ONE of YOUR private chat tasks by id, including its full stored result (capped), the ask, ' +
     'and any runner failure line. Use it when the human asks you to post the results of a finished task. ' +
     'Scope is this chat (your company and you). An id from another company or agent is task_not_found. ' +
-    'This is NOT a company issue — for those use getInbox.',
+    'This is NOT company issues — for those use getInbox.',
   inputSchema: z.object({
     id: z.string().min(1).describe('Chat task id (from listMyTasks).'),
   }),
