@@ -75,6 +75,34 @@ describe('hireAgent → createAgent harness wiring (#281)', () => {
     );
   });
 
+  it('rejects an external selection with no valid harness kind instead of hiring native (#281 review)', () => {
+    // The bind is built only under the external radio, and only after the kind is
+    // validated — blank/invalid kind must redirect with an error, never fall through
+    // to createAgent with harness === undefined (which silently hires a native agent).
+    assert.match(
+      body,
+      /if\s*\(runtimeRaw\s*===\s*'external'\)\s*\{/,
+      'harness parsing is gated on the external radio',
+    );
+    const rejectAt = body.search(
+      /harnessKind\s*!==\s*'hermes'\s*&&\s*harnessKind\s*!==\s*'opencode'/,
+    );
+    assert.ok(rejectAt > 0, 'blank/invalid kind is rejected server-side');
+    const assignAt = body.indexOf('harness = {');
+    assert.ok(assignAt > rejectAt, 'the reject happens before any bind is built');
+    assert.match(
+      body.slice(rejectAt, assignAt),
+      /redirect\(\s*`\/agent\/new\?error=/,
+      'the rejection surfaces as the hire-form error banner',
+    );
+    // A kind supplied without the external radio must not create an external row.
+    assert.doesNotMatch(
+      body,
+      /if\s*\(harnessKind\s*===\s*'hermes'/,
+      'kind alone never builds a bind — the external radio is required',
+    );
+  });
+
   it('the form offers the three-way runtime choice and the connection fields', () => {
     const markup = stripComments(PAGE);
     for (const value of ['agent', 'harness', 'external']) {

@@ -150,6 +150,7 @@ export function HarnessConnectionFields({
             id="harnessKind"
             name="harnessKind"
             value={kind}
+            required
             onChange={(e) => setKind(e.target.value)}
             className={inputClass}
           >

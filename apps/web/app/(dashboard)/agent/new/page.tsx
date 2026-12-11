@@ -20,7 +20,12 @@ async function hireAgent(formData: FormData) {
   const runtimeRaw = (formData.get('runtimeType') as string) || 'agent';
   const harnessKind = ((formData.get('harnessKind') as string) || '').trim();
   let harness: CreateAgentHarnessInput | undefined;
-  if (harnessKind === 'hermes' || harnessKind === 'opencode') {
+  if (runtimeRaw === 'external') {
+    // #281 review: the external selection must never silently degrade into a
+    // native hire — an external agent without a valid kind is a validation error.
+    if (harnessKind !== 'hermes' && harnessKind !== 'opencode') {
+      redirect(`/agent/new?error=${encodeURIComponent('Choose a harness — Hermes or OpenCode — for an external agent.')}`);
+    }
     const text = (name: string) => ((formData.get(name) as string) || '').trim() || undefined;
     harness = {
       kind: harnessKind,
