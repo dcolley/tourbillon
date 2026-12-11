@@ -5,8 +5,9 @@ import { db, agents, heartbeatRuns } from '@tourbillon/db';
 import { eq, desc } from 'drizzle-orm';
 import type { AgentRuntimeConfig, ObservationalMemorySettings } from '@tourbillon/shared';
 import { modelProviderOverridesFromAgent, resolveModelProviderConfig, isAgentBudgetEnforced, isAgentBudgetExceeded, agentRuntimeLabel, agentRuntimeFromAdapter, resolveAssignedTools, modelSettingsFromFormData, isCodeExecutionAvailable, formatExecutionWorkspacePathPreview, parseCompanySettings } from '@tourbillon/shared';
-import { AgentValidationError, AGENT_ROLE_OPTIONS, getAgentByUrlKey, listAgentsByUrlKey, updateAgentRuntimeConfig, updateAgentCapabilities, updateAgentBudget, updateAgentInstructions, updateAgentModel, updateAgentModelSettings, updateAgentProfile, updateAgentCodeExecution, cloneAgent, suggestCloneUrlKey } from '@/lib/agents';
+import { AgentValidationError, AGENT_ROLE_OPTIONS, getAgentByUrlKey, listAgentsByUrlKey, updateAgentRuntimeConfig, updateAgentCapabilities, updateAgentBudget, updateAgentInstructions, updateAgentModel, updateAgentModelSettings, updateAgentProfile, updateAgentCodeExecution, updateAgentHarnessConnection, cloneAgent, suggestCloneUrlKey } from '@/lib/agents';
 import { agentAvatarFromRuntimeConfig } from '@tourbillon/shared/agent-avatar';
+import { externalHarnessKindFromAgentFields, externalHarnessLabel } from '@tourbillon/shared/harness-agent';
 import { AgentAvatar } from '@/components/assistant/agent-avatar';
 import { parseCodeExecutionFormData } from '@/lib/code-execution-config';
 import { actionError, actionSuccess, type ActionResult } from '@/lib/action-result';
@@ -20,6 +21,7 @@ import { getLlmProviderRecordById, isLlmProviderOnForCompany, listLlmProvidersFo
 import { redactBaseURL } from '@/lib/provider-safety';
 import { AgentModelForm } from './agent-model-form';
 import { AgentModelSettingsForm } from './agent-model-settings-form';
+import { AgentConnectionForm } from './agent-connection-form';
 import { getInFlightHeartbeatRun, heartbeatJobHref } from '@/lib/heartbeats';
 import { listRoutinesForAgent, setRoutineEnabled } from '@/lib/routines';
 import { listGoalOptions } from '@/lib/goals';
@@ -334,6 +336,41 @@ async function updateAgentOmConfig(
   );
 }
 
+/** #281 — Connection tab save for external harness agents. */
+async function updateHarnessConnection(
+  _prev: ActionResult | null,
+  formData: FormData,
+): Promise<ActionResult> {
+  'use server';
+  await requireBoardSession();
+
+  const agentId = formData.get('agentId') as string;
+  const kind = formData.get('harnessKind') as string;
+  const mode = formData.get('harnessMode') as string;
+  if (kind !== 'hermes' && kind !== 'opencode') {
+    return actionError('Harness must be Hermes or OpenCode.');
+  }
+  if (mode !== 'local' && mode !== 'remote') {
+    return actionError('Mode must be local or remote.');
+  }
+
+  try {
+    await updateAgentHarnessConnection(agentId, {
+      kind,
+      mode,
+      command: (formData.get('harnessCommand') as string) || undefined,
+      localBaseUrl: (formData.get('harnessLocalBaseUrl') as string) || undefined,
+      harnessBaseUrl: (formData.get('harnessBaseUrl') as string) || undefined,
+      apiToken: (formData.get('harnessApiToken') as string) || undefined,
+      callbackBaseUrl: (formData.get('harnessCallbackBaseUrl') as string) || undefined,
+    });
+  } catch (err) {
+    return actionError(err instanceof Error ? err.message : 'Failed to save connection.');
+  }
+
+  return actionSuccess('Connection saved. Changes apply on the agent’s next wake.');
+}
+
 async function updateProfile(
   _prev: ActionResult | null,
   formData: FormData,
@@ -574,6 +611,20 @@ export default async function AgentDetailPage({
   const sandboxPathPreview = formatExecutionWorkspacePathPreview(agent.companyId);
   const codeExecutionEnabled = agent.assignedToolsets.includes('code-execution');
   const agentRuntimeType = agentRuntimeFromAdapter(agent.adapterType);
+  // #281 — external harness agents hide the native-only config surfaces and get
+  // a Connection tab in their place.
+  const externalKind = externalHarnessKindFromAgentFields(agent.adapterType, agent.adapterConfig);
+  const externalBind = (agent.adapterConfig ?? {}) as Record<string, unknown>;
+  const connectionSummary = externalKind
+    ? {
+        mode: typeof externalBind.mode === 'string' ? externalBind.mode : 'local',
+        command: typeof externalBind.command === 'string' ? externalBind.command : undefined,
+        localBaseUrl: typeof externalBind.localBaseUrl === 'string' ? externalBind.localBaseUrl : undefined,
+        harnessBaseUrl: typeof externalBind.harnessBaseUrl === 'string' ? externalBind.harnessBaseUrl : undefined,
+        callbackBaseUrl: typeof externalBind.callbackBaseUrl === 'string' ? externalBind.callbackBaseUrl : undefined,
+        hasApiToken: typeof externalBind.apiToken === 'string' && externalBind.apiToken.length > 0,
+      }
+    : null;
   const { discoverCompanySkillSlugs } = await import('@tourbillon/shared/company-workspace');
   const { listToggleableMcpServerDefinitions } = await import('@tourbillon/shared/mcp-registry');
   const companySkillSlugs = await discoverCompanySkillSlugs(agent.companyId);
@@ -793,6 +844,22 @@ export default async function AgentDetailPage({
                   </ActionForm>
                 </section>
 
+                {externalKind && (
+                  <section className="border rounded-lg p-4 space-y-4">
+                    <div>
+                      <h2 className="text-sm font-semibold">Agent type</h2>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        This agent runs outside Tourbillon. The harness owns its model, prompt, and
+                        tools; Tourbillon wakes it and gates the board tools it calls back into.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4 text-sm">
+                      <DetailCard label="Agent type" value={externalHarnessLabel(externalKind)} />
+                    </div>
+                  </section>
+                )}
+
+                {!externalKind && (
                 <section className="border rounded-lg p-4 space-y-4">
                   <div>
                     <h2 className="text-sm font-semibold">Instructions</h2>
@@ -838,9 +905,30 @@ export default async function AgentDetailPage({
                     <ActionSubmitButton label="Save instructions" />
                   </ActionForm>
                 </section>
+                )}
               </>
             }
+            connection={
+              externalKind && connectionSummary ? (
+                <section className="border rounded-lg p-4 space-y-4">
+                  <div>
+                    <h2 className="text-sm font-semibold">Connection</h2>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Wake target and callback surface for the external harness. A saved token is
+                      never shown again — leave the field blank to keep it.
+                    </p>
+                  </div>
+                  <AgentConnectionForm
+                    agentId={agent.id}
+                    kind={externalKind}
+                    summary={connectionSummary}
+                    updateConnection={updateHarnessConnection}
+                  />
+                </section>
+              ) : null
+            }
             model={
+              externalKind ? null : (
               <>
                 <section className="border rounded-lg p-4 space-y-4">
                   <div>
@@ -891,8 +979,10 @@ export default async function AgentDetailPage({
                   />
                 </section>
               </>
+              )
             }
             runtime={
+              externalKind ? null : (
               <section className="border rounded-lg p-4 space-y-4">
                 <div>
                   <h2 className="text-sm font-semibold">Code &amp; execution</h2>
@@ -915,6 +1005,7 @@ export default async function AgentDetailPage({
                   updateCodeExecution={updateCodeExecution}
                 />
               </section>
+              )
             }
             heartbeats={
               <>
@@ -941,6 +1032,7 @@ export default async function AgentDetailPage({
               </>
             }
             capabilities={
+              externalKind ? null : (
               <>
                 <section className="border rounded-lg p-4 space-y-4">
                   <h2 className="text-sm font-semibold">Capabilities</h2>
@@ -994,6 +1086,7 @@ export default async function AgentDetailPage({
                   </ActionForm>
                 </section>
               </>
+              )
             }
             secrets={
               <>
@@ -1007,6 +1100,7 @@ export default async function AgentDetailPage({
               </>
             }
             budget={
+              externalKind ? null : (
               <section className="border rounded-lg p-4 space-y-4">
                 <h2 className="text-sm font-semibold">Budget</h2>
                 <div className="text-sm">
@@ -1059,6 +1153,7 @@ export default async function AgentDetailPage({
                   <ActionSubmitButton label="Save budget settings" />
                 </ActionForm>
               </section>
+              )
             }
             routines={
               agentRoutines.length > 0 ? (
@@ -1180,6 +1275,7 @@ export default async function AgentDetailPage({
               />
             }
             om={
+              externalKind ? null : (
               <section className="border rounded-lg p-4 space-y-4">
                 <div>
                   <h2 className="text-sm font-semibold">Observational Memory</h2>
@@ -1209,6 +1305,7 @@ export default async function AgentDetailPage({
                   saveAction={updateAgentOmConfig}
                 />
               </section>
+              )
             }
           />
         }

@@ -2,9 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { getRoleInstructionTemplate } from '@/lib/agent-instruction-templates';
+import { useExternalHarnessSelected } from '../harness-connection-fields';
 
 export function AgentInstructionFields() {
   const [role, setRole] = useState('engineer');
+  // #281: the harness owns the prompt — instruction bundles don't apply to
+  // external agents (and the server ignores them regardless).
+  const external = useExternalHarnessSelected();
 
   useEffect(() => {
     const roleSelect = document.querySelector<HTMLSelectElement>('select[name="role"]');
@@ -15,6 +19,8 @@ export function AgentInstructionFields() {
     roleSelect.addEventListener('change', sync);
     return () => roleSelect.removeEventListener('change', sync);
   }, []);
+
+  if (external) return null;
 
   const template = getRoleInstructionTemplate(role);
 
