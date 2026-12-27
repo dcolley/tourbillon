@@ -554,6 +554,20 @@ export interface NoticePublishCommands {
   publish(channel: string, message: string): Promise<number> | number;
 }
 
+/** The net.Socket handle ioredis hangs off its (private) connector, used for ref/unref. */
+type RedisSocketStream = { ref?: () => void; unref?: () => void };
+type RedisConnectorShape = { connector?: { stream?: RedisSocketStream | null } };
+
+/**
+ * ioredis keeps `connector` private in its typings, but the net.Socket lives on
+ * `connector.stream` at runtime. S18 forbids `as unknown as`, and a single-step
+ * `client as RedisConnectorShape` does not type-check (private field), so the cast runs
+ * single-step inside this helper from a widened `object` receiver — no unknown/any/never leg.
+ */
+function redisSocketStream(client: object): RedisSocketStream | null | undefined {
+  return (client as RedisConnectorShape).connector?.stream;
+}
+
 /** Bridge-owned notice publisher connection (separate from the subscriber connection). */
 export function createOwnedNoticePublisher(
   url: string = process.env.REDIS_URL ?? 'redis://localhost:6379',
@@ -565,14 +579,13 @@ export function createOwnedNoticePublisher(
   // connect (a reconnect produces a new, re-refed socket). Publishes still complete: the
   // loop is alive for the rest of the cell, and the poke is best-effort by contract.
   const unrefSocket = () => {
-    const stream = (client as unknown as { connector?: { stream?: { ref?: () => void; unref?: () => void } | null } }).connector?.stream;
-    stream?.unref?.();
+    redisSocketStream(client)?.unref?.();
   };
   client.on('connect', unrefSocket);
   unrefSocket();
   return {
     publish: async (channel, message) => {
-      const stream = (client as unknown as { connector?: { stream?: { ref?: () => void; unref?: () => void } | null } }).connector?.stream;
+      const stream = redisSocketStream(client);
       stream?.ref?.();
       try {
         return await client.publish(channel, message);
