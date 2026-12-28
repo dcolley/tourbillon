@@ -656,7 +656,10 @@ export async function pollTaskRunner(
         agentId,
         chatTaskId: task.taskId,
         runId,
-        stage: 'started',
+        // #389 AC1: exactly ONE `started` per task. The capped auto-retry re-claims a
+        // re-queued row (attempts > 0); that claim emits the distinct `retrying` stage so
+        // the chat never shows a second "Background task started" without an explicit retry.
+        stage: task.attempts === 0 ? 'started' : 'retrying',
         status: 'running',
         title: task.title,
       });

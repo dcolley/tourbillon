@@ -405,9 +405,11 @@ function taskProgressNoticeItem(message: StoredThreadMessage): AgentChatItem | n
           ? 'Done'
           : stage === 'started'
             ? 'Started'
-            : stage === 'needs_review'
-              ? 'Needs another look'
-              : stage;
+            : stage === 'retrying'
+              ? 'Retrying'
+              : stage === 'needs_review'
+                ? 'Needs another look'
+                : stage;
   // TB-HOTFIX-REDACT (MUST-4 / M13 / N1a): DEFENSIVE redaction + directive strip on the
   // RELOAD path — a legacy stored row whose contents were written before the hotfix (raw
   // engine text + model directives) must still render clean. The failed toggle reads ONLY

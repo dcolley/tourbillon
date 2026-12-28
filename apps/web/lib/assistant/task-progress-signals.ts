@@ -269,7 +269,10 @@ export async function handleTaskProgressEvent<A extends TaskProgressAgentRecord>
   // TB-363 (MUST-4, PM Q1): the notice must never be a SECOND chat reply. Tool-sourced moves
   // (concierge's own updateMyTask/completeMyTask) and `started` persist as a compact status
   // LINE only; runner-origin reactive stages keep the wake (the #339 go-between turn).
-  const wake = event.source !== 'tool' && event.stage !== 'started';
+  // #389: `retrying` joins `started` — an auto-retry is progress, not a transition needing a
+  // go-between turn; the notice line itself surfaces it.
+  const wake =
+    event.source !== 'tool' && event.stage !== 'started' && event.stage !== 'retrying';
   // TB-363 MUST-7 (PM N-3): a substantive runner go-between for a transition the concierge
   // tool's status line ALREADY covers delivers as a transient signal — the reply's content
   // item still appears, but no second notice row is stored (the one notice stays the line).
