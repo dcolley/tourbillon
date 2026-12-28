@@ -35,8 +35,14 @@ export interface PinScope {
 }
 
 const threads = sql.raw(`"${MASTRA_THREADS_TABLE}"`);
+/**
+ * Mastra's `mastra_threads.metadata` column is `text` (JSON as a string), not `jsonb`.
+ * jsonb_set / `->>` / `-` need a jsonb value; without the cast Postgres errors
+ * `operator does not exist: text ->> unknown` (CHAT send PUT /model 500).
+ */
+export const mastraThreadMetadataJsonb = sql`COALESCE(NULLIF(metadata, '')::jsonb, '{}'::jsonb)`;
 const scoped = (s: ThreadScope) =>
-  sql`id = ${s.threadId} AND "resourceId" = ${s.resourceId} AND metadata->>'agentId' = ${s.agentId}`;
+  sql`id = ${s.threadId} AND "resourceId" = ${s.resourceId} AND ${mastraThreadMetadataJsonb}->>'agentId' = ${s.agentId}::text`;
 
 /** Rename in place. Returns false when no thread matched the scope. */
 export async function renameAssistantThreadRow(scope: ThreadScope, title: string): Promise<boolean> {
@@ -50,7 +56,7 @@ export async function renameAssistantThreadRow(scope: ThreadScope, title: string
 export async function markAssistantThreadReadRow(scope: ThreadScope, messageId: string): Promise<boolean> {
   const path = `{${ASSISTANT_THREAD_READ_MESSAGE_KEY}}`;
   const rows = await db.execute(
-    sql`UPDATE ${threads} SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), ${path}::text[], to_jsonb(${messageId}::text), true) WHERE ${scoped(scope)} RETURNING id`,
+    sql`UPDATE ${threads} SET metadata = jsonb_set(${mastraThreadMetadataJsonb}, ${path}::text[], to_jsonb(${messageId}::text), true) WHERE ${scoped(scope)} RETURNING id`,
   );
   return rows.length > 0;
 }
@@ -63,10 +69,10 @@ export async function setAssistantThreadModelRow(scope: ThreadScope, choice: Thr
   const path = `{${ASSISTANT_THREAD_MODEL_KEY}}`;
   const rows = choice
     ? await db.execute(
-        sql`UPDATE ${threads} SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), ${path}::text[], ${JSON.stringify(choice)}::jsonb, true) WHERE ${scoped(scope)} RETURNING id`,
+        sql`UPDATE ${threads} SET metadata = jsonb_set(${mastraThreadMetadataJsonb}, ${path}::text[], ${JSON.stringify(choice)}::jsonb, true) WHERE ${scoped(scope)} RETURNING id`,
       )
     : await db.execute(
-        sql`UPDATE ${threads} SET metadata = COALESCE(metadata, '{}'::jsonb) - ${ASSISTANT_THREAD_MODEL_KEY}::text WHERE ${scoped(scope)} RETURNING id`,
+        sql`UPDATE ${threads} SET metadata = ${mastraThreadMetadataJsonb} - ${ASSISTANT_THREAD_MODEL_KEY}::text WHERE ${scoped(scope)} RETURNING id`,
       );
   return rows.length > 0;
 }
