@@ -1972,6 +1972,164 @@ test('TN-TB364-A35-DISCARD-CONTEXT', { timeout: 150_000 }, async (t) => {
   });
 });
 
+/* ══ TB-389 (#389) AC3/AC4 boundary cells — the RENDERED transcript is the oracle ══════
+ * The 8 Dec symptoms (a second "started", a replayed prompt, unanswered follow-ups) are
+ * certified here against what the BROWSER renders (AC5): rows are read back by the
+ * INDEPENDENT PostgresStore reader and pushed through the real client parser
+ * (chatItemsFromStoredMessages). "Answered" is a rendered assistant item after
+ * each user turn — not just a storage fact.
+ * ═══════════════════════════════════════════════════════════════════════════════════ */
+
+test('TN-TB389-AC3-PROMPT-ONCE', { timeout: 150_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB389-AC3-PROMPT-ONCE')) return;
+  await tb363Cell('TN-TB389-AC3-PROMPT-ONCE', async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const token = 'ac3-' + tn364Rnd();
+    const prompt = `TN-TB389 AC3 deep research request ${token}`;
+    // Turn 1: the human's original request — the turn that spawned the task.
+    await f.userSession.sendMessage({ content: prompt });
+    await waitFor('AC3 user row stored', async () => (await tnFreshText(f.t1)).includes(token), 20_000);
+
+    // The full lifecycle across two attempts: started → needs_review (failure WITH a
+    // reason) → retrying (the AC1 stage replacing a second started) → done.
+    const run1 = 'tb389-ac3-run-1';
+    const run2 = 'tb389-ac3-run-2';
+    await publishProgress(progressEvent(f, { stage: 'started', status: 'running', runId: run1 }));
+    await waitFor('AC3 started row', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'started') >= 1, 15_000);
+    await publishProgress(progressEvent(f, { stage: 'needs_review', status: 'failed', runId: run1, detail: 'upstream 502 after 3 attempts' }));
+    await waitFor('AC3 needs_review row', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'needs_review') >= 1, 15_000);
+    await waitFor('AC3 failure wake', async () => f.models.a.callLog.some((c) => c.notice), 30_000);
+    await publishProgress(progressEvent(f, { stage: 'retrying', status: 'running', runId: run2 }));
+    await waitFor('AC3 retrying row', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'retrying') >= 1, 15_000);
+    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', runId: run2 }));
+    await waitFor('AC3 done row', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1, 15_000);
+    // Let the done wake turn finish so the final render covers the fully settled thread.
+    await waitFor('AC3 settle wake', async () => f.models.a.callLog.filter((c) => c.notice).length >= 2, 30_000);
+    await tn364Sleep(1200);
+
+    // AC3 oracle — what the browser renders across start, failure and retry: the
+    // original prompt appears EXACTLY ONCE and is not replayed into any other item.
+    const items = await tb363Items(f.t1);
+    const promptItems = items.filter(
+      (i) => (i as { kind?: string }).kind === 'user' && String((i as { text?: string }).text ?? '').includes(token),
+    );
+    assert.equal(promptItems.length, 1, 'AC3: the original prompt renders exactly once');
+    const replayed = items.filter((i) => JSON.stringify(i).includes(token));
+    assert.equal(replayed.length, 1, 'AC3: no notice/assistant item replays the prompt');
+    // AC1 at the boundary: one started, in lifecycle order — the retry is a `retrying`
+    // notice, never a second started.
+    assert.deepEqual(
+      tb363Notices(items).map((n) => n.stage),
+      ['started', 'needs_review', 'retrying', 'done'],
+      'AC3/AC1: exactly one notice per lifecycle stage, in order',
+    );
+    const failure = tb363Notices(items).find((n) => n.stage === 'needs_review');
+    assert.ok(failure && /upstream 502/.test(failure.text ?? ''), 'AC2: the failure notice states the reason');
+    // Exactly ONE user turn ever reached the model: the task lifecycle never re-ran it.
+    assert.equal(f.models.a.callLog.filter((c) => !c.notice).length, 1, 'AC3: one user turn reached the model');
+  });
+});
+
+test('TN-TB389-AC4-FOLLOWUPS-ANSWERED', { timeout: 150_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB389-AC4-FOLLOWUPS-ANSWERED')) return;
+  await tb363Cell('TN-TB389-AC4-FOLLOWUPS-ANSWERED', async (f) => {
+    f.userSession.thread.switch({ threadId: f.t1 });
+    const rnd = tn364Rnd();
+    const prompt = `TN-TB389 AC4 queue the research ${rnd}`;
+    const fu1 = `TN-TB389 AC4 follow-up one ${rnd}`;
+    const fu2 = `TN-TB389 AC4 follow-up two ${rnd}`;
+    // Turn 1: the request that spawns the task; the concierge answers and the run ends.
+    await f.userSession.sendMessage({ content: prompt });
+    await waitFor('AC4 turn-1 row', async () => (await tnFreshText(f.t1)).includes(prompt), 20_000);
+    // The task starts (a start never wakes a turn): it is now pending in the background.
+    await publishProgress(progressEvent(f, { stage: 'started', status: 'running', runId: 'tb389-ac4-run-1' }));
+    await waitFor('AC4 started row', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'started') >= 1, 15_000);
+    assert.equal(f.models.a.callLog.filter((c) => c.notice).length, 0, 'AC4: a start consumes no concierge turn');
+    // AC4 core: a follow-up sent BETWEEN task start and task settle gets its own turn
+    // and a rendered assistant answer — it is not queued behind, merged with, or
+    // dropped by the task machinery. (The queued start signal rides along in the
+    // follow-up's turn prompt — the designed signal-delivery path — so the answer is
+    // any assistant item, not marker-specific.)
+    await f.userSession.sendMessage({ content: fu1 });
+    await waitFor(
+      'AC4 fu1 answered',
+      async () => {
+        const items = await tb363Items(f.t1);
+        const idx = items.findIndex(
+          (i) => (i as { kind?: string }).kind === 'user' && String((i as { text?: string }).text ?? '').includes('follow-up one'),
+        );
+        return (
+          idx >= 0 &&
+          items.slice(idx + 1).some((i) => (i as { kind?: string }).kind === 'assistant')
+        );
+      },
+      30_000,
+    );
+    // The task settles as needs_review (with a reason): the go-between wake fires.
+    await publishProgress(
+      progressEvent(f, { stage: 'needs_review', status: 'failed', runId: 'tb389-ac4-run-1', detail: 'runner parked: upstream 500' }),
+    );
+    await waitFor('AC4 needs_review row', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'needs_review') >= 1, 15_000);
+    await waitFor('AC4 wake woke', async () => f.models.a.callLog.some((c) => c.notice), 30_000);
+    await tn364Sleep(1500);
+    // AC4: a follow-up sent AFTER the settle is still answered — the wake turn did not
+    // starve it, and the wake did not swallow it.
+    await f.userSession.sendMessage({ content: fu2 });
+    await waitFor(
+      'AC4 fu2 answered',
+      async () => {
+        const items = await tb363Items(f.t1);
+        const idx = items.findIndex(
+          (i) => (i as { kind?: string }).kind === 'user' && String((i as { text?: string }).text ?? '').includes('follow-up two'),
+        );
+        return (
+          idx >= 0 &&
+          items.slice(idx + 1).some((i) => (i as { kind?: string }).kind === 'assistant')
+        );
+      },
+      30_000,
+    );
+
+    // Oracles — what the browser renders: every sent message exactly once, in order,
+    // each with an assistant answer before the next user turn.
+    const items = await tb363Items(f.t1);
+    const seq = items
+      .map((i) => ({ kind: String((i as { kind?: string }).kind ?? ''), text: String((i as { text?: string }).text ?? '') }))
+      .filter((i) => (i.kind === 'user' || i.kind === 'assistant') && !i.text.startsWith('TN-USABLE-SENTINEL'));
+    const needles = ['queue the research', 'follow-up one', 'follow-up two'] as const;
+    let cursor = -1;
+    for (const needle of needles) {
+      const hits = seq.filter((i) => i.kind === 'user' && i.text.includes(needle));
+      assert.equal(hits.length, 1, `AC4: "${needle}" renders exactly once (no replay, no merge, no loss)`);
+      const ui = seq.findIndex((i, idx) => idx > cursor && i.kind === 'user' && i.text.includes(needle));
+      assert.ok(ui > cursor, `AC4: "${needle}" rendered after the previous turn`);
+      const nextUser = seq.findIndex(
+        (i, idx) => idx > ui && i.kind === 'user' && needles.some((n) => n !== needle && i.text.includes(n)),
+      );
+      const between = seq.slice(ui + 1, nextUser === -1 ? seq.length : nextUser);
+      assert.ok(
+        between.some((i) => i.kind === 'assistant'),
+        `AC4: "${needle}" got an assistant answer before the next turn`,
+      );
+      cursor = ui;
+    }
+    // Notices: exactly one started + one needs_review (reason stated); no second start.
+    assert.deepEqual(tb363Notices(items).map((n) => n.stage), ['started', 'needs_review'], 'AC4/AC1: no second start after the settle');
+    const failure = tb363Notices(items).find((n) => n.stage === 'needs_review');
+    assert.ok(failure && /upstream 500/.test(failure.text ?? ''), 'AC2: the failure notice states the reason');
+    // Model: every user turn reached the model on its own (none starved or merged away),
+    // and the settle wake ran beside them.
+    for (const needle of [prompt, fu1, fu2]) {
+      assert.ok(
+        f.models.a.callLog.some((c) => c.blob.includes(needle)),
+        `AC4: the "${needle.slice(0, 24)}…" turn reached the model`,
+      );
+    }
+    assert.ok(f.models.a.callLog.some((c) => c.notice), 'AC4: the go-between wake ran');
+    assert.ok(f.models.a.callLog.length >= 4, `AC4: four turns ran (prompt, fu1, wake, fu2), got ${f.models.a.callLog.length}`);
+  });
+});
+
 test('TN-TEARDOWN'
 , { timeout: 30_000 }, async (t) => {
   if (await skipIfIncompatible(t, 'TN-TEARDOWN')) {
