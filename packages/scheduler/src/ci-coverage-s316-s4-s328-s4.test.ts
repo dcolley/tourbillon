@@ -189,9 +189,16 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         // #373 hold: send-key / stopping pins, the live composer, the DM hook, and keystroke latency.
         'components/assistant/agent-chat-send-key.test.ts',
         'components/assistant/agent-chat-stopping-silent.test.ts',
+        'app/api/chat/tasks-result/route-result.test.ts',
         'components/assistant/agent-chat-composer-live.test.ts',
         'components/assistant/agent-dms-hook-identity.test.ts',
         'components/assistant/agent-chat-keystroke-latency.test.ts',
+        // PTTP-4 (#369): result persisted, redacted wake payload + threadId, busy row.
+        'lib/assistant/task-result-wake.test.ts',
+        'lib/assistant/task-result-busy.test.ts',
+        // PTTP-4 (#369): notice result DOM, and the production wake context key set.
+        'components/assistant/agent-chat-notice-result-render.test.ts',
+        'lib/assistant/task-progress-bridge-tb369.test.ts',
         // TB-386 (Test PROVISIONAL HOLD): #385 heartbeat header badge suite pinned for
         // CI-run kills (MUST-1/2/3/4/6/7), the S1 Overview non-duplication pin, and the
         // #106 board-guarded live-route cells for the security kills (MUST-5).
@@ -220,18 +227,31 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
     // way — dropping a file from it (or deleting one) goes RED here, in a test CI itself runs.
     const mastraRunner = (await import(
       pathToFileURL(join(repoRoot, 'packages', 'mastra', 'scripts', 'run-tb363-tests.mjs')).href
-    )) as { TB363_TEST_FILES: string[]; listTb363TestFiles: () => string[] };
+    )) as { TB363_TEST_FILES: string[]; TB369_TN_CELLS: string[]; listTb363TestFiles: () => string[] };
     assert.deepEqual(
       [...mastraRunner.TB363_TEST_FILES].sort(),
       [
         'src/concierge-signal-tb363.test.ts',
+        // PTTP-4 (#369): done-result payload and getMyTask / completeMyTask result.
+        'src/concierge-signal-tb369.test.ts',
         // TB-HOTFIX-REDACT: notice payload redaction seed — CI must actually run it (MUST-CI).
         'src/concierge-signal-tbhotfix-redact.test.ts',
         'src/tools/chat-task-tools-tb363.test.ts',
+        'src/tools/chat-task-tools-tb369.test.ts',
       ],
       'mastra tb363 suite is exactly these files — add/remove deliberately, in both places',
     );
     assert.deepEqual(mastraRunner.listTb363TestFiles().sort(), [...mastraRunner.TB363_TEST_FILES].sort());
+    assert.deepEqual(mastraRunner.TB369_TN_CELLS, [
+      'TN-TB369-DONE-RESULT-VISIBLE',
+      'TN-TB369-WOKEN-LISTMYTASKS-SCOPE',
+      'TN-TB369-POST-RESULTS-HERE',
+      'TN-TB369-N3-RESULT-KEPT',
+      'TN-TB369-FAILED-FRIENDLY',
+      'TN-TB369-CANCEL-SILENT',
+      'TN-TB369-RELOAD-PERSIST',
+      'TN-TB369-XTENANT-DENIED',
+    ]);
   });
 
   it('no --test-force-exit / --test-name-pattern in the CI unit scripts (they shrink the run and still exit 0)', () => {

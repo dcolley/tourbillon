@@ -1,1 +1,3 @@
+# TN certification file list (one path per line, repo-relative). Runner spawns one process per file.
 apps/web/lib/assistant/task-notification-boundary.test.ts
+apps/web/lib/assistant/task-notification-result-turn.test.ts

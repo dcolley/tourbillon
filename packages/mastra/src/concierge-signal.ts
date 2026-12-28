@@ -20,7 +20,7 @@ import type { TaskProgressStage, TaskProgressStatus } from '@tourbillon/shared/t
 // TB-HOTFIX-REDACT (MUST-1/MUST-2): the ONE redactor + directive stripper, applied at
 // FORMAT time so no secret and no model-directed instruction ever reaches contents,
 // attributes, or the persisted technical text for ANY stage.
-import { redactErrorText } from '@tourbillon/shared/redact-error';
+import { redactErrorText, redactThenClamp } from '@tourbillon/shared/redact-error';
 
 /** Tag name the free-chat concierge sees on Run Task progress signals. */
 export const TASK_PROGRESS_TAG_NAME = 'task-progress';
@@ -236,9 +236,17 @@ function toMastraSignal(input: ConciergeSignalInput, id: string) {
 export async function queueConciergeSignal(
   session: QueueSignalSession,
   input: ConciergeSignalInput,
+  opts?: { requestContext?: unknown },
 ): Promise<{ signalId: string }> {
   const id = input.id ?? `sig-${randomId()}`;
-  await session.queueSignal(toMastraSignal(input, id));
+  const signal = toMastraSignal(input, id);
+  // PTTP-4 (#369): the woken turn must see the chat request context (threadId included).
+  // Mastra Session.queueSignal reads this option bag; omitting it leaves threadId null.
+  if (opts?.requestContext != null) {
+    await session.queueSignal(signal, { requestContext: opts.requestContext });
+  } else {
+    await session.queueSignal(signal);
+  }
   return { signalId: id };
 }
 
@@ -327,7 +335,12 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
   // them BEFORE they are interpolated into contents or the attribute bag, for EVERY stage
   // (failed, waiting_on_user AND done — a secret can ride the title too).
   const title = redactErrorText(event.title.trim()) || 'untitled task';
-  const detail = event.detail ? redactErrorText(event.detail) : undefined;
+  const rawDetail = event.detail ?? '';
+  // RB-4 (rev3): bound with a margin, REDACT, THEN cut to the 300-char event cap, so a
+  // secret straddling the cut never survives as a clamped prefix (and a registered known
+  // secret is matched on the margined window). Failed technical text is the other channel —
+  // redact the whole string, then the 2000-char cap (TB-HOTFIX M11/M14).
+  const detail = rawDetail ? redactThenClamp(rawDetail, 300) : undefined;
   let contents: string;
   let technical: string | undefined;
   switch (event.stage) {
@@ -337,7 +350,11 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       contents = `Background task started: "${title}". Progress updates will follow.`;
       break;
     case 'done':
-      contents = `Background task done: "${title}".`;
+      // PTTP-4 (#369): detail is the task's final output (already redacted above) so the
+      // woken turn can report what finished. Title-only when the run stored no result.
+      contents = detail
+        ? `Background task done: "${title}". Result: ${detail}`
+        : `Background task done: "${title}".`;
       break;
     case 'needs_review':
       contents =
@@ -363,7 +380,7 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       // as `metadata.technical` (the slot Mastra stores) and rendered only behind the
       // [data-error-details] toggle.
       contents = `Background task "${title}" FAILED. The failure reason is available in the notice's error details.`;
-      technical = detail;
+      technical = rawDetail ? redactErrorText(rawDetail) : undefined;
       break;
     default:
       contents = `Background task update for "${title}".`;
@@ -378,6 +395,9 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       // §2: a redacted (then 120-char clamped) copy in the bag. The full text that
       // survives reload is metadata.technical; this copy is what the model sees in attrs.
       ...(technical ? { technical } : {}),
+      // Runner done that carries a result. Tool lines stay title-or-summary without this flag,
+      // so the busy row is not keyed on the literal "Result:" text.
+      ...(event.stage === 'done' && detail && event.source !== 'tool' ? { hasResult: '1' } : {}),
     }),
     contents,
     ...(technical ? { technical, metadata: { technical } } : {}),

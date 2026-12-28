@@ -195,7 +195,7 @@ export interface TaskProgressBridgeDeps<A extends TaskProgressAgentRecord> {
    * per delivered event (never on a skip). A notify failure must never fail delivery: the
    * implementation logs (S3) — the queue entry is already persisted.
    */
-  notify?: (event: TaskProgressEvent, threadId: string) => Promise<void> | void;
+  notify?: (event: TaskProgressEvent, threadId: string, info?: { resultWake?: boolean }) => Promise<void> | void;
   log?: { warn: (msg: string, data?: Record<string, unknown>) => void } | undefined;
 }
 
@@ -274,8 +274,14 @@ export async function handleTaskProgressEvent<A extends TaskProgressAgentRecord>
   // tool's status line ALREADY covers delivers as a transient signal — the reply's content
   // item still appears, but no second notice row is stored (the one notice stays the line).
   let payload = taskProgressSignalPayload(event);
+  // PTTP-4 (TB-384 MUST-O): a transient done-with-result has NO stored row — the open page
+  // cannot surface it through the history merge, so the poke must carry resultWake and the
+  // client reducer (chat-state.appendTaskResultWake) turns it into the busy marker.
+  let transientResultWake = false;
   if (wake && isSubstantiveRunnerReply(event) && (await deps.toolLineLanded?.(event))) {
     payload = { ...payload, transient: true };
+    transientResultWake =
+      (payload.attributes as Record<string, string> | undefined)?.hasResult === '1';
   }
   const delivered = await deps.deliver(agent, origin.threadId, payload, wake);
   if (!delivered) {
@@ -296,7 +302,7 @@ export async function handleTaskProgressEvent<A extends TaskProgressAgentRecord>
   // TB-363 (R2): poke the open page AFTER the queue entry is in (never on a skip). A notify
   // error is surfaced (S3) but never turns a delivered notice into a failure.
   try {
-    await deps.notify?.(event, origin.threadId);
+    await deps.notify?.(event, origin.threadId, transientResultWake ? { resultWake: true } : undefined);
   } catch (err) {
     deps.log?.warn('[concierge-signal] task progress notice poke failed (delivered)', {
       agentId: event.agentId,
@@ -312,7 +318,12 @@ export async function handleTaskProgressEvent<A extends TaskProgressAgentRecord>
 export async function queueTaskProgressSignal(
   session: Parameters<typeof queueConciergeSignal>[0],
   payload: TaskProgressSignalPayload,
+  requestContext?: unknown,
 ): Promise<string> {
-  const { signalId } = await queueConciergeSignal(session, payload);
+  const { signalId } = await queueConciergeSignal(
+    session,
+    payload,
+    requestContext !== undefined ? { requestContext } : undefined,
+  );
   return signalId;
 }

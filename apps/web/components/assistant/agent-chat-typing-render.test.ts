@@ -334,6 +334,7 @@ describe('#373 typing does not re-render the transcript', () => {
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     });
     mod.__test__.useChatSendKeyMode = () => ['enter_sends', () => {}];
 

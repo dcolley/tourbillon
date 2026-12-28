@@ -5,7 +5,7 @@
  * Enforces committed file-list.txt / expected-cells.txt, actual TAP results, and
  * (when TN_REQUIRE_FIXED_CAPABLE=1) rejects capability-gated INCOMPAT verdicts.
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,20 +103,24 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
   }
 
-  const source = readFileSync(join(WEB_ROOT, committedFiles[0]), 'utf8');
-  const discovered = discoverNames(source);
+  const sources = committedFiles.map((file) => readFileSync(join(WEB_ROOT, file), 'utf8'));
+  const discovered = [...new Set(sources.flatMap((source) => discoverNames(source)))];
   const missing = committedCells.filter((n) => !discovered.includes(n));
   const extra = discovered.filter((n) => !committedCells.includes(n));
   if (missing.length || extra.length) {
     console.error('TN-MANIFEST name mismatch vs committed expected-cells.txt', { missing, extra, discovered });
     process.exit(1);
   }
-  if (/test\.(skip|todo)\(/.test(source) || /\bit\.(skip|todo)\(/.test(source)) {
+  if (sources.some((source) => /test\.(skip|todo)\(/.test(source) || /\bit\.(skip|todo)\(/.test(source))) {
     console.error('TN-MANIFEST: skip/todo leaves are forbidden');
     process.exit(1);
   }
 
-  const outDir = process.env.TN_EVIDENCE_DIR;
+  // Fresh evidence dir per run: verdicts merge by name, so a stale directory would
+  // let a previous run's INCOMPAT/RED verdicts poison (or mask) this run's gate.
+  const outDir = process.env.TN_EVIDENCE_DIR ?? join(WEB_ROOT, '.tn-evidence');
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
   if (outDir) {
     mkdirSync(outDir, { recursive: true });
     writeFileSync(
@@ -126,7 +130,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
           fileList: committedFiles,
           fileListPath: 'lib/assistant/file-list.txt',
           fileListSha256: sha256(readFileSync(COMMITTED_FILE_LIST_PATH, 'utf8')),
-          fileSha256: sha256(source),
+          fileSha256: Object.fromEntries(committedFiles.map((file, i) => [file, sha256(sources[i])])),
           expectedCells: committedCells,
           expectedCellsPath: 'lib/assistant/expected-cells.txt',
           expectedCellsSha256: sha256(readFileSync(COMMITTED_CELLS_PATH, 'utf8')),
@@ -141,11 +145,23 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const result = spawnSync('pnpm', ['exec', 'tsx', '--test', '--test-concurrency=1', '--test-reporter=tap', ...committedFiles], {
     cwd: WEB_ROOT,
     encoding: 'utf8',
-    env: process.env,
+    env: { ...process.env, TN_EVIDENCE_DIR: outDir },
+    maxBuffer: 64 * 1024 * 1024,
   });
   const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-  process.stdout.write(result.stdout ?? '');
-  process.stderr.write(result.stderr ?? '');
+  // The Actions job log keeps about 128KB. Chat-agent ready lines and TN-TRACE
+  // fill that before the TAP summary, so a later failure is invisible. Drop only
+  // those traces; keep every TAP line and every assertion stack.
+  const visible = combined
+    .split('\n')
+    .filter((line) => !/# \[trace:/.test(line) && !/# \[TN-TRACE\]/.test(line) && !/\[trace:chat-agent\]/.test(line))
+    .join('\n');
+  process.stdout.write(visible.endsWith('\n') ? visible : `${visible}\n`);
+  if (result.status !== 0) {
+    console.error(
+      `TN-RUNNER: status=${result.status ?? 'null'} signal=${result.signal ?? 'null'} error=${result.error ? result.error.message : 'none'}`,
+    );
+  }
 
   const tap = parseTap(combined);
   // TB-370-FIX4b (CI run 46456672514): the TAP child died mid-cell with exit 1 and NO

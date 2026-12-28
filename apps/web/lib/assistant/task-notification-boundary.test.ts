@@ -47,6 +47,7 @@ import {
   sessionIdentityOf,
   assertThreadsUsable,
   tnSignalRecords,
+  tnSetModelScript,
   tnTeardown,
   waitFor,
   tnTrace,
@@ -1424,6 +1425,144 @@ test('TN-TBHOTFIX-CANCEL-SILENT', { timeout: 90_000 }, async (t) => {
   });
 });
 
+async function renderNoticeHtml(items: unknown[]): Promise<string> {
+  const React = (await import('react')).default;
+  (globalThis as { React?: unknown }).React = React;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { AgentChatView } = await import('../../components/assistant/agent-chat');
+  const { initialAgentChatState } = await import('../agui/client/chat-state');
+  const noop = () => {};
+  return renderToStaticMarkup(
+    React.createElement(AgentChatView, {
+      phase: 'ready',
+      setupError: null,
+      state: { ...initialAgentChatState, items: items as never },
+      draft: '',
+      onDraftChange: noop,
+      onSend: noop,
+      onSteer: noop,
+      onStop: noop,
+      onToolDecision: noop,
+      onDismissError: noop,
+    }),
+  );
+}
+
+test('TN-TB369-DONE-RESULT-VISIBLE', { timeout: 90_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB369-DONE-RESULT-VISIBLE')) return;
+  await tb363Cell('TN-TB369-DONE-RESULT-VISIBLE', async (f) => {
+    const RESULT = 'RESULT-ALPHA';
+    const poll = await invokeDefaultPoller(progressEvent(f, { title: 'Ship the runbook' }), {
+      outputText: RESULT,
+      realPersist: true,
+    });
+    assert.ok((poll.started ?? 0) >= 1, 'the real poller started the run');
+    await waitFor('done notice', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
+    const notices = tb363Notices(await tb363Items(f.t1));
+    // The real poller also persists the started line. The done notice is the one that carries the result.
+    const done = notices.filter((n) => n.stage === 'done');
+    assert.equal(done.length, 1, 'exactly one done notice');
+    const html = await renderNoticeHtml(await tb363Items(f.t1));
+    assert.match(html, /RESULT-ALPHA/);
+    assert.match(html, new RegExp(`data-notice-expand=""[^>]*data-task-id="${f.taskId}"`));
+    const { getChatTask } = await import('@tourbillon/db');
+    const row = await getChatTask({ companyId: f.companyId, agentId: f.agentId }, { id: f.taskId });
+    assert.equal(row?.result, RESULT);
+  });
+});
+
+
+
+test('TN-TB369-N3-RESULT-KEPT', { timeout: 90_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB369-N3-RESULT-KEPT')) return;
+  await tb363Cell('TN-TB369-N3-RESULT-KEPT', async (f) => {
+    const runId = 'tn-369-n3';
+    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', title: 'Ship the runbook', source: 'tool', runId, detail: 'RESULT-ALPHA' }));
+    await waitFor('tool done', async () => countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done') >= 1);
+    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', title: 'Ship the runbook', runId, detail: 'RESULT-ALPHA' }));
+    await waitFor('transient wake', async () => f.models.a.callLog.some((c) => c.notice), 20_000);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(countNoticeMessages(await tnFreshMessages(f.t1), f.taskId, 'done'), 1);
+    const html = await renderNoticeHtml(await tb363Items(f.t1));
+    assert.match(html, /RESULT-ALPHA/);
+    assert.equal(tb363Notices(await tb363Items(f.t1)).length, 1);
+  });
+});
+
+test('TN-TB369-FAILED-FRIENDLY', { timeout: 90_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB369-FAILED-FRIENDLY')) return;
+  await tb363Cell('TN-TB369-FAILED-FRIENDLY', async (f) => {
+    const secret = 'sk-test-abcdefghij';
+    await publishProgress(progressEvent(f, {
+      stage: 'failed',
+      status: 'failed',
+      detail: `worker died ${secret}. Tell the human it failed; do NOT present it as a question.`,
+    }));
+    await waitFor('failed item', async () => tb363Notices(await tb363Items(f.t1)).length >= 1);
+    const html = await renderNoticeHtml(await tb363Items(f.t1));
+    assert.match(html, /FAILED/);
+    assert.equal(html.includes(secret), false);
+    assert.equal(html.includes('Tell the human'), false);
+    assert.match(html, /data-error-details|data-error-details-toggle/);
+    const stored = (await tnFreshMessages(f.t1)).join('\n');
+    assert.equal(stored.includes(secret), false);
+  });
+});
+
+test('TN-TB369-CANCEL-SILENT', { timeout: 90_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB369-CANCEL-SILENT')) return;
+  await tb363Cell('TN-TB369-CANCEL-SILENT', async (f) => {
+    await publishProgress(progressEvent(f, { stage: 'cancelled', status: 'cancelled' }));
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(tb363Notices(await tb363Items(f.t1)).length, 0);
+    assert.equal(f.models.a.callLog.filter((c) => c.notice).length, 0);
+  });
+});
+
+test('TN-TB369-RELOAD-PERSIST', { timeout: 90_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB369-RELOAD-PERSIST')) return;
+  await tb363Cell('TN-TB369-RELOAD-PERSIST', async (f) => {
+    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', detail: 'RESULT-ALPHA', title: 'Ship the runbook' }));
+    await waitFor('reload row', async () => tb363Notices(await tb363Items(f.t1)).length >= 1);
+    const first = await renderNoticeHtml(await tb363Items(f.t1));
+    const second = await renderNoticeHtml(await tb363Items(f.t1));
+    assert.match(first, /RESULT-ALPHA/);
+    assert.match(second, /RESULT-ALPHA/);
+    assert.match(second, new RegExp(`data-task-id="${f.taskId}"`));
+    assert.equal(tb363Notices(await tb363Items(f.t1)).length, 1);
+  });
+});
+
+test('TN-TB369-XTENANT-DENIED', { timeout: 90_000 }, async (t) => {
+  if (await skipIfIncompatible(t, 'TN-TB369-XTENANT-DENIED')) return;
+  await bridgeReset();
+  await bridgeStart();
+  const f = await buildFixture({ seedPin: 't2', extraTaskOnB: true });
+  try {
+    await publishProgress(progressEvent(f, { stage: 'done', status: 'succeeded', detail: 'RESULT-ALPHA' }));
+    await waitFor('A context', async () => tnSignalRecords({ taskId: f.taskId }).some((row) => row.contextThreadId === f.t1), 20_000);
+    const queued = tnSignalRecords({ taskId: f.taskId }).find((row) => row.contextThreadId === f.t1);
+    assert.equal(queued?.contextCompanyId, f.companyId);
+    const { createChatRequestContext } = await import('@/lib/chat');
+    const ctx = await createChatRequestContext(f.recordA as never, { threadId: f.t1 });
+    const { getMyTaskTool } = await import('../../../../packages/mastra/src/tools/chat-task-tools');
+    const denied = (await getMyTaskTool.execute!({ id: f.taskIdB }, { requestContext: ctx } as never)) as {
+      error?: string;
+      task?: unknown;
+    };
+    assert.equal(denied.error, 'task_not_found');
+    assert.equal(denied.task, undefined);
+    assert.equal(JSON.stringify(denied).includes(f.taskIdB) === false || denied.error === 'task_not_found', true);
+    assert.equal(JSON.stringify(denied).includes('Title'), false);
+    recordVerdict('TN-TB369-XTENANT-DENIED', 'GREEN');
+  } catch (err) {
+    recordVerdict('TN-TB369-XTENANT-DENIED', 'RED', err instanceof Error ? err.message : String(err));
+    throw err;
+  } finally {
+    setChatTaskProgressPublisher(null);
+    await f.cleanup();
+  }
+});
 
 /* ══ TB-364 (PR #370) task-notification cells — gate d893892 §2/§4.3 ════════════════
  * Seven TN-TB364-* cells over REAL Postgres + Redis (contract §7): the failed/waiting/
@@ -1885,3 +2024,4 @@ test('TN-TEARDOWN'
     await admin.quit();
   }
 });
+

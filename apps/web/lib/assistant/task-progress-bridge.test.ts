@@ -103,7 +103,7 @@ class FakeSession implements DeliverSession {
   }
 }
 
-function deliverHarness(opts: { existing?: FakeSession | null; chatAgent?: PersistSignalAgent | null } = {}) {
+function deliverHarness(opts: { existing?: FakeSession | null; chatAgent?: PersistSignalAgent | null; requestContextFor?: (agent: TaskProgressAgentRecord, threadId: string) => Promise<unknown> | unknown } = {}) {
   const created: Array<{ resourceId: string; scope: string; threadId: string }> = [];
   const createdSessions: FakeSession[] = [];
   const lookups: Array<{ resourceId: string; scope: string }> = [];
@@ -122,6 +122,7 @@ function deliverHarness(opts: { existing?: FakeSession | null; chatAgent?: Persi
       return session;
     },
     getChatAgent: opts.chatAgent === undefined ? undefined : (() => { const ca = opts.chatAgent as PersistSignalAgent | null; return async () => ca; })(),
+    requestContextFor: opts.requestContextFor,
   };
   return { deliver: createDeliver(deps), created, createdSessions, lookups };
 }
@@ -232,6 +233,28 @@ test('deliver: busy ORIGIN session still queues (queueSignal owns origin seriali
   assert.equal(await h.deliver(AGENT, 'thread-42', PAYLOAD), true);
   assert.deepEqual(h.created, [], 'same-thread fast path shares the live session queue');
   assert.equal(existing.signals.length, 1);
+});
+
+// AC6 guard (TB-384 Partial A port, Test seed Q1): the persist-only path (wake=false)
+// runs no turn and needs no context. Seeded harness(null) == this head's chatAgent:null
+// (no getChatAgent -> the persist path refuses, TB-363 MUST-4); h.origin (queued signals)
+// maps to createdSessions signals + created sessions here.
+test('AC6 guard (Q1): the persist-only path (wake=false) runs no turn and needs no context', async () => {
+  const contextCalls: Array<[string, string]> = [];
+  const h = deliverHarness({
+    chatAgent: null,
+    requestContextFor: async (a, t) => {
+      contextCalls.push([a.id, t]);
+      return {};
+    },
+  });
+  // No getChatAgent in this harness -> the persist path refuses (TB-363 MUST-4); what matters
+  // here is that no session queueSignal (= no turn) happens on wake=false.
+  assert.equal(await h.deliver(AGENT, 'thread-origin', PAYLOAD, false), false);
+  assert.equal(h.createdSessions.reduce((n, s) => n + s.signals.length, 0), 0, 'no queueSignal on wake=false');
+  assert.equal(h.created.length, 0, 'no origin session created');
+  assert.equal(h.lookups.length, 0, 'the persist path never consults the session controller');
+  assert.deepEqual(contextCalls, [], 'wake=false builds no createChatRequestContext/taskWakeRequestContext');
 });
 
 // ─── buildTaskProgressBridgeDeps: the claim wiring (S2) ──────────────────────────────────

@@ -23,6 +23,7 @@ import type * as schema from './schema/index';
 import { agents, companies, heartbeatRuns } from './schema/index';
 import { CHAT_TASK_OPEN_STATUSES, chatTasks, type ChatTask, type ChatTaskStatus } from './schema/chat-tasks';
 import { recordChatTaskActivity } from './chat-task-activity';
+import { prepareStoredChatTaskResult } from './chat-task-result';
 
 /** Any Drizzle Postgres database over this schema (the app pool, or an in-memory one in tests). */
 export type ChatTaskDb = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -195,6 +196,9 @@ export async function updateChatTask(
   if (input.status !== undefined) {
     updates.status = input.status;
     updates.completedAt = input.status === 'done' ? new Date() : null;
+    // Leaving done drops the previous run's result (RB-5). A later run that
+    // stores nothing must not keep announcing the old text.
+    if (input.status !== 'done') updates.result = null;
   }
   const [row] = await database
     .update(chatTasks)
@@ -204,10 +208,45 @@ export async function updateChatTask(
   return row ?? null;
 }
 
+/**
+ * PTTP-4 (#369): the column patch for a status settle. `result` is written only when the
+ * task is actually done and a final output was supplied — retries and parks leave the
+ * column alone (nullable, no backfill).
+ */
+export function chatTaskFinishUpdate(input: {
+  existingNotes: string | null;
+  status: ChatTaskStatus;
+  note?: string | null;
+  result?: string | null;
+  now?: Date;
+}): {
+  status: ChatTaskStatus;
+  notes: string | null;
+  updatedAt: Date;
+  completedAt: Date | null;
+  result?: string | null;
+} {
+  const note = input.note?.trim();
+  const notes = note ? [input.existingNotes, note].filter(Boolean).join('\n') : input.existingNotes;
+  const now = input.now ?? new Date();
+  // Cap + redact on the way in. Leaving `done` clears a previous run's result (RB-5)
+  // so a reopen that finishes with no output cannot announce the old text.
+  const rawResult = input.result?.trim();
+  const resultText = rawResult ? prepareStoredChatTaskResult(rawResult) : '';
+  return {
+    status: input.status,
+    notes,
+    updatedAt: now,
+    completedAt: input.status === 'done' ? now : null,
+    ...(input.status !== 'done' ? { result: null } : {}),
+    ...(input.status === 'done' && resultText ? { result: resultText } : {}),
+  };
+}
+
 /** Move one item to another status; an optional note is appended to `notes`. */
 export async function setChatTaskStatus(
   scope: ChatTaskScope,
-  input: { id: string; status: ChatTaskStatus; note?: string | null },
+  input: { id: string; status: ChatTaskStatus; note?: string | null; result?: string | null },
   database: ChatTaskDb = defaultDb,
 ): Promise<ChatTask | null> {
   const [existing] = await database
@@ -216,17 +255,18 @@ export async function setChatTaskStatus(
     .where(and(eq(chatTasks.id, input.id), ...scopeWhere(scope)))
     .limit(1);
   if (!existing) return null;
-  const note = input.note?.trim();
-  const notes = note ? [existing.notes, note].filter(Boolean).join('\n') : existing.notes;
   const now = new Date();
   const [row] = await database
     .update(chatTasks)
-    .set({
-      status: input.status,
-      notes,
-      updatedAt: now,
-      completedAt: input.status === 'done' ? now : null,
-    })
+    .set(
+      chatTaskFinishUpdate({
+        existingNotes: existing.notes,
+        status: input.status,
+        note: input.note,
+        result: input.result,
+        now,
+      }),
+    )
     .where(and(eq(chatTasks.id, input.id), ...scopeWhere(scope)))
     .returning();
   return row ?? null;
@@ -619,7 +659,13 @@ export async function claimChatTaskRun(
  */
 export async function finishChatTaskRun(
   database: ChatTaskDb,
-  input: { taskId: string; status: 'pending' | 'waiting_on_user' | 'done'; note?: string | null },
+  input: {
+    taskId: string;
+    status: 'pending' | 'waiting_on_user' | 'done';
+    note?: string | null;
+    /** PTTP-4 (#369): the Run Task's final output. Stored only on a successful done settle. */
+    result?: string | null;
+  },
 ): Promise<ChatTask | null> {
   const [existing] = await database
     .select()
@@ -627,17 +673,18 @@ export async function finishChatTaskRun(
     .where(eq(chatTasks.id, input.taskId))
     .limit(1);
   if (!existing) return null;
-  const note = input.note?.trim();
-  const notes = note ? [existing.notes, note].filter(Boolean).join('\n') : existing.notes;
   const now = new Date();
   const [row] = await database
     .update(chatTasks)
-    .set({
-      status: input.status,
-      notes,
-      updatedAt: now,
-      completedAt: input.status === 'done' ? now : null,
-    })
+    .set(
+      chatTaskFinishUpdate({
+        existingNotes: existing.notes,
+        status: input.status,
+        note: input.note,
+        result: input.result,
+        now,
+      }),
+    )
     .where(and(eq(chatTasks.id, input.taskId), eq(chatTasks.status, 'in_progress')))
     .returning();
   return row ?? null;

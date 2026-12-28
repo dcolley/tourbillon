@@ -9,9 +9,11 @@ import * as React from 'react';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
 import {
+  appendTaskResultWake,
   initialAgentChatState,
   mergeHistory,
   mergeHistoryPage,
+  setNoticeResultExpansion,
   type AgentChatItem,
   type AgentChatState,
 } from './chat-state';
@@ -24,7 +26,7 @@ const user = (id: string, text: string, delivery: 'delivered' | 'queued' | 'fail
   delivery,
 });
 const assistant = (id: string, text: string): AgentChatItem => ({ kind: 'assistant', id, text, streaming: false });
-const notice = (id: string, text: string, extra: Partial<Extract<AgentChatItem, { kind: 'notice' }>> = {}): AgentChatItem => ({
+const notice = (id: string, text: string, extra: Partial<Extract<AgentChatItem, { kind: 'notice' }>> = {}): Extract<AgentChatItem, { kind: 'notice' }> => ({
   kind: 'notice',
   id,
   noticeKind: 'task-progress',
@@ -115,6 +117,27 @@ describe('#373 mergeHistory / mergeHistoryPage referential identity', () => {
     assert.notEqual(merged.items[1], shown, 'a technical-only change is a new row');
     assert.equal((merged.items[1] as { technical?: string }).technical, 'exit 137 — oom');
     assert.equal((merged.items[1] as { detailsOpen?: boolean }).detailsOpen, true);
+  });
+
+  it('a notice that differs only in resultWake/ephemeral replaces that row; the sibling keeps its identity (N18)', () => {
+    // Gate N18 (chat-state.ts chatItemEqual notice arm): dropping the resultWake or the
+    // ephemeral comparison makes the 4s poll silently KEEP the stale row object.
+    const sibling = assistant('a1', 'steady sibling');
+    const shown = notice('n1', 'Background task done.', {
+      taskId: 't1',
+      runId: 'r1',
+      resultWake: false,
+      ephemeral: false,
+    });
+    const merged = mergeHistory(state([sibling, shown]), [{ ...sibling }, { ...shown, resultWake: true }]);
+    assert.notEqual(merged.items[1], shown, 'resultWake-only change must replace the row object');
+    assert.equal((merged.items[1] as Extract<AgentChatItem, { kind: 'notice' }>).resultWake, true);
+    assert.equal(merged.items[0], sibling, 'sibling keeps its identity');
+
+    const eph = notice('n2', 'Result is on the way…', { taskId: 't2', ephemeral: false });
+    const m2 = mergeHistory(state([sibling, eph]), [{ ...sibling }, { ...eph, ephemeral: true }]);
+    assert.notEqual(m2.items[1], eph, 'ephemeral-only change must replace the row object');
+    assert.equal(m2.items[0], sibling);
   });
 
   it('mergeHistoryPage: the second identical newest page keeps the state reference', () => {
@@ -459,6 +482,7 @@ describe('TB-370-FIX4b userActions identity through ItemView / ChatTranscript / 
       dismissWidget: () => undefined,
       clearError: () => undefined,
       loadPrevious: () => undefined,
+      expandTaskResult: () => undefined,
     };
     mod.__test__.useAgentChat = () => ({
       phase: 'ready' as const,
@@ -499,5 +523,56 @@ describe('TB-370-FIX4b userActions identity through ItemView / ChatTranscript / 
     assert.ok(seen.agent >= settled.agent + 1, 'the container itself did re-render (fresh chat objects)');
     assert.equal(seen.transcript, settled.transcript, 'userActions memo held: the transcript did not re-render');
     assert.equal(seen.item, settled.item, 'no row re-rendered while chat state was unchanged');
+  });
+});
+
+describe('MUST-L (#370 overlap): retry-queue user fields coexist with result-wake notice fields', () => {
+  it('#L1: a retry-queued user item survives appendTaskResultWake + setNoticeResultExpansion untouched', () => {
+    const failure = {
+      category: 'network',
+      retryable: true,
+      retryAfterMs: 4000,
+      friendly: { title: 'Connection dropped', hint: 'Retrying shortly.' },
+      technical: 'stream reset',
+      partial: true,
+    };
+    const retryUser: AgentChatItem = {
+      ...user('u1', 'deploy it', 'queued'),
+      clientMessageId: 'cm-1',
+      attempts: 2,
+      nextRetryAt: 123456,
+      failure,
+    } as AgentChatItem;
+    const doneNotice = notice('n1', 'Background task done.', { taskId: 't1', runId: 'r1', resultWake: false });
+    const s0 = state([retryUser, doneNotice]);
+
+    const s1 = appendTaskResultWake(s0, { taskId: 't1', runId: 'r1' });
+    assert.notEqual(s1, s0, 'the result-wake marker appends');
+    assert.equal(s1.items[0], retryUser, '#370 retry item keeps its identity through the wake append');
+
+    const s2 = setNoticeResultExpansion(s1, 't1', { loading: false, text: 'FULL [redacted] result' });
+    assert.equal(s2.items[0], retryUser, '#370 retry item untouched by the expansion reducer');
+    const expanded = s2.items.find((i) => i.kind === 'notice' && i.id === 'n1') as Extract<AgentChatItem, { kind: 'notice' }>;
+    assert.equal(expanded.resultExpansion?.text, 'FULL [redacted] result');
+    assert.equal(expanded.resultWake, false, 'the expansion never flips the wake flag');
+    const transient = s2.items.find((i) => i.kind === 'notice' && (i as { id: string }).id.startsWith('transient-result:')) as
+      Extract<AgentChatItem, { kind: 'notice' }>;
+    assert.equal(transient.resultWake, true, 'the wake marker keeps its flag');
+    const u2 = s2.items[0] as Extract<AgentChatItem, { kind: 'user' }>;
+    assert.equal(u2.attempts, 2);
+    assert.equal(u2.clientMessageId, 'cm-1');
+    assert.equal((u2 as { failure?: unknown }).failure, failure, '#370 failure object survives by identity');
+
+    // A poll reparsing the same rows must preserve BOTH field families by identity.
+    const merged = mergeHistory(s2, reparsed(s2.items));
+    assert.equal(merged.items[0], retryUser, 'retry fields survive the poll reparse');
+    const mergedNotice = merged.items.find((i) => i.kind === 'notice' && i.id === 'n1') as Extract<AgentChatItem, { kind: 'notice' }>;
+    assert.equal(mergedNotice.resultExpansion?.text, 'FULL [redacted] result', 'expansion survives the poll reparse');
+    // Only the wake flag changes -> exactly that row is replaced (my arm), sibling identity holds.
+    const beforeFlip = s2.items.find((i) => i.kind === 'notice' && (i as { id: string }).id === 'n1');
+    const flipped = mergeHistory(s2, reparsed(s2.items.map((i) => (i.kind === 'notice' && (i as { id: string }).id === 'n1' ? { ...i, resultWake: true } : i))));
+    assert.notEqual(flipped.items.find((i) => i.kind === 'notice' && (i as { id: string }).id === 'n1'), beforeFlip,
+      'resultWake-only change replaces the row');
+    assert.equal(flipped.items[0], retryUser, 'the notice flip never churns the retry item');
   });
 });

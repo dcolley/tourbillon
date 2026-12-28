@@ -85,10 +85,30 @@ export class TruncatedGenerationError extends Error {
 
 export type WakeRequest = HeartbeatJobData;
 
+/** Harness Run Task success. The spread is the M10 capture; wake-runner-369 calls this. */
+export function harnessWakeSuccess(runId: string, harnessResult: { outputText?: string }): WakeResult {
+  return {
+    runId,
+    status: 'succeeded',
+            ...(harnessResult.outputText ? { outputText: harnessResult.outputText } : {}),
+  };
+}
+
+/** Durable Run Task success. The spread is the M10 capture; wake-runner-369 calls this. */
+export function durableWakeSuccess(runId: string, durable: { outputText?: string }): WakeResult {
+  return {
+    runId,
+    status: 'succeeded',
+          ...(durable.outputText ? { outputText: durable.outputText } : {}),
+  };
+}
+
 export interface WakeResult {
   runId: string;
   status: 'succeeded' | 'failed' | 'skipped';
   errorText?: string;
+  /** PTTP-4 (#369): the run's final assistant text, when one was produced. Task settles copy it onto chat_tasks.result. */
+  outputText?: string;
 }
 
 type WakeTracer = ReturnType<typeof createTraceLogger>;
@@ -887,10 +907,10 @@ async function runWake(
             finishReason: harnessResult.finishReason,
             traceId: harnessResult.traceId,
           });
-          return { runId, status: 'succeeded' };
+          return harnessWakeSuccess(runId, harnessResult);
         }
 
-        await runDurableAgentWake({
+        const durable = await runDurableAgentWake({
           agentRecord,
           wake,
           runId,
@@ -904,7 +924,7 @@ async function runWake(
           companyId,
           generationOptions,
         });
-        return { runId, status: 'succeeded' };
+        return durableWakeSuccess(runId, durable);
       } catch (err) {
         const errorText = resolveHeartbeatFailureError(
           err,
@@ -956,7 +976,7 @@ export async function enforceHeartbeatWallClock<T extends { runId: string; outpu
   streamFn: () => Promise<T>;
   tripwireDetector: TripwireDetector;
   onStreamResult?: (stream: T) => void;
-}): Promise<{ runId: string; timeoutSec: number }> {
+}): Promise<{ runId: string; timeoutSec: number; outputText?: string }> {
   const { runId, runtimeConfig, abortController, streamFn, tripwireDetector, onStreamResult } = params;
   
   // Read timeout from agent config (default 300s if unset; <=0 or >23h capped at 23h)
@@ -999,10 +1019,11 @@ export async function raceStreamWithAbort<T extends { runId: string; output: { t
   abortSignal: AbortSignal;
   tripwireDetector: TripwireDetector;
   onStreamResult?: (stream: T) => void;
-}): Promise<{ runId: string }> {
+}): Promise<{ runId: string; outputText?: string }> {
   const { streamFn, abortSignal, tripwireDetector, onStreamResult } = params;
   
   let streamResult: T | undefined;
+  let outputText: string | undefined;
   
   const tripwirePromise = new Promise<never>((_, reject) => {
     tripwireDetector.once('tripwire', (errorText: string) => {
@@ -1047,11 +1068,12 @@ export async function raceStreamWithAbort<T extends { runId: string; output: { t
         
         // Race output.text with abort and tripwire
         // CRITICAL: This race stops waiting for hung output.text
-        await Promise.race([
+        const raced = await Promise.race([
           streamed.output.text,
           tripwirePromise,
           abortPromise,
         ]);
+        if (typeof raced === 'string' && raced.trim()) outputText = raced;
         
         streamed.cleanup();
         streamResult = undefined;
@@ -1060,7 +1082,7 @@ export async function raceStreamWithAbort<T extends { runId: string; output: { t
       abortPromise,
     ]);
     
-    return { runId: streamResult?.runId ?? 'unknown' };
+    return { runId: streamResult?.runId ?? 'unknown', ...(outputText ? { outputText } : {}) };
   } catch (err) {
     streamResult?.cleanup();
     streamResult = undefined;
@@ -1146,7 +1168,7 @@ export async function runDurableAgentWake(params: {
   providerConfig: ReturnType<typeof resolveModelProviderConfig>;
   companyId: string;
   generationOptions?: AgentGenerationOptions;
-}): Promise<void> {
+}): Promise<{ outputText?: string }> {
   const {
     agentRecord,
     wake,
@@ -1230,6 +1252,7 @@ export async function runDurableAgentWake(params: {
   let traceId: string | undefined;
   let durableRunId: string | undefined;
   let streamResult: { cleanup: () => void } | undefined;
+  let outputText: string | undefined;
 
   // Create per-wake tripwire detector armed with heartbeat runId BEFORE stream/observe
   // Filter by heartbeatRunId from construction (no "accept any" fallback - prevents collision)
@@ -1281,6 +1304,7 @@ export async function runDurableAgentWake(params: {
     runTracer.info('wall-clock timeout enforced', { timeoutSec: result.timeoutSec });
     durableRunId = result.runId;
     traceId = result.runId;
+    outputText = result.outputText;
   } catch (err) {
     streamResult?.cleanup();
     streamResult = undefined;
@@ -1369,6 +1393,7 @@ export async function runDurableAgentWake(params: {
   });
 
   runTracer.info('durable agent wake succeeded', { traceId, durableRunId });
+  return outputText ? { outputText } : {};
 }
 
 async function logIssueStateAfterRun(runTracer: WakeTracer, taskId?: string): Promise<void> {
