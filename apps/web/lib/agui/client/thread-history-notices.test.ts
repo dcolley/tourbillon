@@ -113,6 +113,26 @@ describe('TB-363 task-progress notices in stored transcript', () => {
     assert.ok(!items.some((i) => i.kind === 'user'), 'the task-progress row is NEVER rendered as a fake user bubble (would show the line twice)');
   });
 
+  it('TB-389: a stored retrying notice renders as its own stage — never worded as a start', () => {
+    const items = chatItemsFromStoredMessages([
+      signalRow('sig-retry-1', 'retrying', {
+        contents: 'Background task "Ship the runbook" is retrying after an unsuccessful attempt. Progress updates will follow.',
+        title: 'Ship the runbook',
+      }),
+    ]);
+    const n = notices(items);
+    assert.equal(n.length, 1, 'exactly one notice item for the stored retrying row');
+    assert.equal(n[0]!.stage, 'retrying');
+    assert.match(n[0]!.text, /retrying/i);
+    assert.equal(n[0]!.text.includes('started'), false, 'a retry is never worded as a start (#389 AC1)');
+    assert.ok(!items.some((i) => i.kind === 'user'), 'the retry row is never a fake user bubble');
+    // Fallback label (a legacy row with no contents): the reload path names the stage.
+    const fallback = chatItemsFromStoredMessages([signalRow('sig-retry-2', 'retrying', { contents: '', title: 'Ship the runbook' })]);
+    const fn = notices(fallback);
+    assert.equal(fn.length, 1);
+    assert.match(fn[0]!.text, /Task Retrying: "Ship the runbook"\./, 'the empty-contents fallback labels the stage');
+  });
+
   it('A2: a needs-input notice keeps the full ask and says the human can reply here', () => {
     const ask = 'Pick vendor A or B by Friday, then I continue';
     const items = chatItemsFromStoredMessages([

@@ -351,14 +351,16 @@ test('wake policy: tool-sourced and started deliver WITHOUT wake; runner reactiv
   // Tool-sourced move: status line only, whatever the stage.
   assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'waiting_on_user', status: 'succeeded', source: 'tool' })), 'queued');
   assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'done', status: 'succeeded', runId: 'run-tool', source: 'tool' })), 'queued');
-  // Runner origin: started never wakes; reactive stages do.
+  // Runner origin: started and retrying never wake (progress, not a go-between
+  // transition — #389 AC1); reactive stages do.
   assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'started', status: 'running' })), 'queued');
+  assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'retrying', status: 'running', runId: 'run-retry' })), 'queued');
   assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'done', status: 'succeeded' })), 'queued');
   assert.equal(await handleTaskProgressEvent(h.deps, event({ stage: 'waiting_on_user', status: 'succeeded', runId: 'run-ask2' })), 'queued');
   assert.deepEqual(
     h.delivered.map((d) => (d as { wake?: boolean }).wake),
-    [false, false, false, true, true],
-    'tool-sourced + started => wake=false; runner done/waiting_on_user => wake=true',
+    [false, false, false, false, true, true],
+    'tool-sourced + started + retrying => wake=false; runner done/waiting_on_user => wake=true',
   );
 });
 

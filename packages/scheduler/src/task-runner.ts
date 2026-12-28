@@ -225,7 +225,10 @@ export async function taskRunSettleProgressEvent(opts: {
       ...base,
       stage: 'failed',
       status: 'failed',
-      detail: (failure ?? opts.errorText ?? 'Run Task parked by the runner').slice(0, 300),
+      // RB-4 (rev3)/MUST-M2: redact on the margined window BEFORE the cut — a raw
+      // slice-first would let a straddling secret leak as an unmatchable prefix
+      // once AC2 interpolates this detail into user-visible copy (#397 review).
+      detail: redactThenClamp(failure ?? opts.errorText ?? 'Run Task parked by the runner', 300),
     };
   }
   if (stored?.status === 'done') {
@@ -246,7 +249,8 @@ export async function taskRunSettleProgressEvent(opts: {
       ...base,
       stage: 'needs_review',
       status: opts.wakeStatus,
-      ...(opts.errorText ? { detail: opts.errorText.slice(0, 300) } : {}),
+      // RB-4 (rev3)/MUST-M2: redact before the cut, never slice-first (#397 review).
+      ...(opts.errorText ? { detail: redactThenClamp(opts.errorText, 300) } : {}),
     };
   }
   // No read (or an unexpected row state): the historic settle mapping.
@@ -259,7 +263,8 @@ export async function taskRunSettleProgressEvent(opts: {
     stage: opts.settle === 'done' ? 'done' : 'needs_review',
     status: opts.wakeStatus,
     ...(doneResult ? { detail: doneResult } : {}),
-    ...(opts.settle !== 'done' && opts.errorText ? { detail: opts.errorText.slice(0, 300) } : {}),
+    // RB-4 (rev3)/MUST-M2: redact before the cut, never slice-first (#397 review).
+    ...(opts.settle !== 'done' && opts.errorText ? { detail: redactThenClamp(opts.errorText, 300) } : {}),
   };
 }
 

@@ -44,7 +44,7 @@ function fakes(opts: {
   const f = {
     deps: null as unknown as TaskRunnerDeps,
     settles: [] as Array<{ taskId: string; status: string }>,
-    events: [] as Array<{ stage: string; status: string }>,
+    events: [] as Array<{ stage: string; status: string; detail?: string }>,
   };
   f.deps = {
     db: null as unknown as TaskRunnerDeps['db'],
@@ -57,7 +57,7 @@ function fakes(opts: {
       f.settles.push({ taskId, status });
     },
     emitProgress: (event) => {
-      f.events.push({ stage: event.stage, status: event.status });
+      f.events.push({ stage: event.stage, status: event.status, detail: event.detail });
     },
     ...(opts.readTaskState ? { readTaskState: opts.readTaskState } : {}),
   };
@@ -123,5 +123,55 @@ describe('task-runner-389', () => {
     const settleEv = f.events.at(-1)!;
     assert.notEqual(settleEv.stage, 'done', 'a failed park is never announced as done');
     assert.equal(settleEv.stage, 'failed', 'the terminal park reports the failed stage');
+  });
+
+  // #397 review (RB-4 rev3 / MUST-M2): the settle detail is redacted on the margined
+  // window BEFORE the 300-char cut. A secret straddling the cut must never reach the
+  // payload as a truncated prefix the redaction regex cannot match — AC2 interpolates
+  // this detail into user-visible chat copy, so the old slice-first order was the
+  // disclosure surface. The concierge-signal redaction cell only covers a fully
+  // contained secret; these prove the straddle at the runner emit site.
+  const STRADDLE_TAIL = 'K'.repeat(40);
+
+  it('RB-4: a needs_review detail whose secret straddles the 300-char cut is redacted, not leaked as a prefix', async () => {
+    // The key is space-delimited (as in real error text: "… failed: sk-…") and starts
+    // at 292: slice(0,300) would leave `sk-KKKKK` — below the 8-char minimum of the
+    // sk- rule, so a slice-first redactor cannot match it.
+    const errorText = 'x'.repeat(291) + ' ' + 'sk-' + STRADDLE_TAIL;
+    const f = fakes({
+      rows: [row({ taskId: 't-straddle-pending', attempts: 0 })],
+      wake: async (job) => ({ runId: job.runId ?? '', status: 'failed', errorText }),
+      readTaskState: async () => ({ status: 'pending', notes: null, result: null }),
+    });
+    await drain(await pollTaskRunner(f.deps, { maxConcurrentRuns: 2 }));
+    const settleEv = f.events.at(-1)!;
+    assert.equal(settleEv.stage, 'needs_review', 'the re-queued failed run reads as needs_review');
+    const detail = settleEv.detail ?? '';
+    assert.equal(detail.includes('sk-'), false, 'no secret prefix of any length reaches the payload');
+    assert.equal(/sk-[A-Za-z0-9_-]{1,}/.test(detail), false, 'the straddling key is never emitted, truncated or whole');
+    assert.ok(detail.length <= 300, 'the detail stays clamped');
+  });
+
+  it('RB-4: a terminal failed park whose stored failure note straddles the cut is redacted too', async () => {
+    // The stored `failure:` note embeds the same errorText; the extracted note line is
+    // what the failed stage interpolates, so it gets the same redact-before-cut order.
+    // The key straddles the 300-char cut of the extracted line (~59-char prefix).
+    const errorText = 'x'.repeat(234) + ' ' + 'sk-' + STRADDLE_TAIL;
+    const f = fakes({
+      rows: [row({ taskId: 't-straddle-park', attempts: 1 })],
+      wake: async (job) => ({ runId: job.runId ?? '', status: 'failed', errorText }),
+      readTaskState: async () => ({
+        status: 'waiting_on_user',
+        notes: `failure: [runner] Run Task parked as a runner FAILURE (wake failed: ${errorText}) — not a user-input ask.`,
+        result: null,
+      }),
+    });
+    await drain(await pollTaskRunner(f.deps, { maxConcurrentRuns: 2 }));
+    const settleEv = f.events.at(-1)!;
+    assert.equal(settleEv.stage, 'failed', 'attempt 2 of 2 parks terminally');
+    const detail = settleEv.detail ?? '';
+    assert.equal(detail.includes('sk-'), false, 'the stored failure note leaks no secret prefix');
+    assert.ok(detail.length <= 300, 'the detail stays clamped');
+    assert.ok(detail.includes('[runner]'), 'the park reason itself still renders');
   });
 });
