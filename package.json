@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter web dev",
     "build": "pnpm --filter web build",
+    "start": "pnpm --filter web start",
     "db:generate": "pnpm --filter @tourbillon/db generate",
     "db:migrate": "pnpm --filter @tourbillon/db migrate",
     "db:studio": "pnpm --filter @tourbillon/db studio",

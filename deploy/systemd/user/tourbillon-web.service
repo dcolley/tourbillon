@@ -6,8 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/tourbillon
-Environment=NODE_ENV=development
-ExecStart=/bin/bash -lc 'source "$HOME/.nvm/nvm.sh" && exec pnpm dev'
+Environment=NODE_ENV=production
+# Serves the production output from `pnpm build` (a deploy step, not this unit).
+# Bind address is in apps/web `start`: next start -H 0.0.0.0 -p 3002.
+ExecStartPre=/bin/bash -lc 'test -f "%h/tourbillon/apps/web/.next/BUILD_ID"'
+ExecStart=/bin/bash -lc 'source "$HOME/.nvm/nvm.sh" && exec pnpm start'
 Restart=always
 RestartSec=5
 KillMode=mixed
