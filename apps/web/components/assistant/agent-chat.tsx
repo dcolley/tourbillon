@@ -113,6 +113,21 @@ export function FailureBlock(props: {
   const [open, setOpen] = React.useState(props.detailsOpen === true);
   const [menu, setMenu] = React.useState(false);
   const detailsId = `tb364-details-${itemId}`;
+  // Countdown clock: Date.now() must not be read during render (react-hooks/purity), so the
+  // "Retrying in N s" label reads the clock from state. The lazy init keeps the label
+  // renderable without effects (renderToStaticMarkup tests, first paint); the effect refreshes
+  // it as soon as a retry is pending and ticks every second while one runs.
+  const [retryNow, setRetryNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (!retrying || nextRetryAt === undefined) return;
+    const tick = () => setRetryNow(Date.now());
+    const first = setTimeout(tick, 0);
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [retrying, nextRetryAt]);
   // TB-370-FIX1 (audit F11, A39, mutant M63): defensive view pass — the technical text is
   // rendered through stripNoticeDirectives(redactErrorText(…)) from '@/lib/agui/redact-error'
   // BEFORE any clamp/slice, exactly like `case 'notice'` below. A missed constructor upstream
@@ -124,7 +139,7 @@ export function FailureBlock(props: {
     failure.longWaitMs !== undefined
       ? 'Waiting for the service to recover — this can take a while.'
       : retrying && nextRetryAt !== undefined
-        ? `Retrying in ${Math.max(0, Math.ceil((nextRetryAt - Date.now()) / 1000))} s${attempts !== undefined ? ` (${Math.min(attempts, 3)} of 3)` : ''}`
+        ? `Retrying in ${Math.max(0, Math.ceil((nextRetryAt - retryNow) / 1000))} s${attempts !== undefined ? ` (${Math.min(attempts, 3)} of 3)` : ''}`
         : null;
   return (
     <div
@@ -722,6 +737,11 @@ function transcriptPropsEqual(prev: ChatTranscriptProps, next: ChatTranscriptPro
  */
 const ChatTranscript = React.memo(function ChatTranscript(props: ChatTranscriptProps) {
   props.renderProbe?.transcript?.();
+  // Destructured, not `ref={props.scrollRef}`: the refs rule types anything passed to a JSX
+  // ref attribute as a ref and (bug) leaks that onto the whole props object, flagging every
+  // sibling props.* read — upstream false positive react/react#37507; destructuring is the
+  // workaround until the compiler fix ships.
+  const { scrollRef } = props;
   const widgets: WidgetHandlers = {
     registry: props.registry,
     onWidgetAnswer: props.onWidgetAnswer,
@@ -744,7 +764,7 @@ const ChatTranscript = React.memo(function ChatTranscript(props: ChatTranscriptP
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        ref={props.scrollRef}
+        ref={scrollRef}
         onScroll={props.onScroll}
         className="relative flex-1 space-y-3 overflow-y-auto p-4"
         aria-live="polite"
@@ -1163,7 +1183,7 @@ export function AgentChat({
         return r;
       });
     },
-    [context, pin],
+    [context, pin, setContext],
   );
   const onSendDraft = React.useCallback((text: string) => deliver(text, chat.send), [deliver, chat.send]);
   const onSteerDraft = React.useCallback((text: string) => deliver(text, chat.steer), [deliver, chat.steer]);
@@ -1189,7 +1209,7 @@ export function AgentChat({
     [chat.dismissWidget],
   );
   const onJumpToLatest = React.useCallback(() => pin('jump'), [pin]);
-  const onRemoveContext = React.useCallback(() => setContext(null), []);
+  const onRemoveContext = React.useCallback(() => setContext(null), [setContext]);
   const ignoreDraft = React.useCallback((_value: string) => {}, []);
   const noop = React.useCallback(() => {}, []);
   // DM-2: one client-side read of the agent's DMs (polled while the page is visible) feeds the
@@ -1210,7 +1230,7 @@ export function AgentChat({
   });
   const openDm = React.useCallback((peerId?: string, messageId?: string) => {
     setDmModal((s) => ({ open: true, seq: s.seq + 1, ...(peerId ? { peerId } : {}), ...(messageId ? { messageId } : {}) }));
-  }, []);
+  }, [setDmModal]);
   // TB-364 (A34): models offered by "Retry on another model" — the current provider's enabled
   // models, fetched lazily while a failed message is on screen (server refuses disabled providers).
   const [retryModelChoices, setRetryModelChoices] = React.useState<
@@ -1249,7 +1269,9 @@ export function AgentChat({
   // hookful component in the chain) and threaded down, so memoised ChatTranscript/ItemView
   // rows do not churn on every container render that only makes new handler closures.
   const chatRef = React.useRef(chat);
-  chatRef.current = chat;
+  React.useEffect(() => {
+    chatRef.current = chat;
+  }, [chat]);
   const userActions = React.useMemo<UserItemActions>(
     () => ({
       onRetry: (id: string) => {

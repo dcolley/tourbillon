@@ -86,7 +86,9 @@ export function useAgentDms(
   const key = companyId ? `${companyId}\u0000${agentId}` : null;
   const [state, setState] = React.useState<AgentDmsState & { key: string | null }>({ key, mails: [], status: key ? 'loading' : 'idle', error: null });
   const stateRef = React.useRef(state);
-  stateRef.current = state;
+  React.useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
   const [tick, setTick] = React.useState(0);
   const refresh = React.useCallback(() => setTick((t) => t + 1), []);
 
