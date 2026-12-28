@@ -37,8 +37,9 @@ async function hireAgent(formData: FormData) {
 export default async function NewAgentPage({
   searchParams,
 }: {
-  searchParams: { error?: string };
+  searchParams: Promise<{ error?: string }>;
 }) {
+  const { error: rawError } = await searchParams;
   const company = await getActiveCompanyOrNull();
   if (!company) return null;
   const existingAgents = await db
@@ -46,7 +47,7 @@ export default async function NewAgentPage({
     .from(agents)
     .where(eq(agents.companyId, company.id))
     .orderBy(desc(agents.createdAt));
-  const error = searchParams.error ? decodeURIComponent(searchParams.error) : null;
+  const error = rawError ? decodeURIComponent(rawError) : null;
 
   return (
     <div className="p-6 max-w-lg space-y-6">
