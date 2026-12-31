@@ -207,6 +207,8 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
         'lib/heartbeat-run-page-header.test.ts',
         'lib/heartbeat-overview-nondup.test.ts',
         'app/api/board-guarded-routes.test.ts',
+        // #392: on-demand heartbeat tool schemas (core-only step + in-wake load).
+        'lib/harness/on-demand-tool-schemas-392.test.ts',
       ]].sort(),
       'web harness suite is exactly these files — add/remove deliberately, in both places',
     );

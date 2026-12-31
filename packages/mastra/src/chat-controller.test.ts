@@ -105,13 +105,16 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
 
       const chatAgent = await createChatAgentWithSkills(record, { companySettings }, stubDeps());
       const heartbeatTools = await assembleAgentTools(record, { companySettings });
+      const chatPermitted = await assembleAgentTools(record, { companySettings, chatTaskTools: true });
 
-      const chatToolIds = await chatToolKeys(chatAgent);
+      const chatRegistered = await chatToolKeys(chatAgent);
       const heartbeatToolIds = Object.keys(heartbeatTools);
 
-      // Both should have web-search tools
-      assert.ok(chatToolIds.includes('searxngSearchTool'), 'chat must include searxngSearchTool');
+      // Both permitted sets include web-search; chat registers only the core schemas.
+      assert.ok(Object.keys(chatPermitted).includes('searxngSearchTool'), 'chat must permit searxngSearchTool');
       assert.ok(heartbeatToolIds.includes('searxngSearchTool'), 'heartbeat must include searxngSearchTool');
+      assert.ok(chatRegistered.includes('listToolsTool'), 'chat core keeps discovery tools registered');
+      assert.ok(!chatRegistered.includes('searxngSearchTool'), 'chat step 0 does not register non-core web-search schemas');
     });
 
     it('should include comments tools in both chat and heartbeat', async () => {
@@ -124,12 +127,14 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
 
       const chatAgent = await createChatAgentWithSkills(record, undefined, stubDeps());
       const heartbeatTools = await assembleAgentTools(record);
+      const chatPermitted = await assembleAgentTools(record, { chatTaskTools: true });
 
-      const chatToolIds = await chatToolKeys(chatAgent);
+      const chatRegistered = await chatToolKeys(chatAgent);
       const heartbeatToolIds = Object.keys(heartbeatTools);
 
-      assert.ok(chatToolIds.includes('addCommentTool'), 'chat must include addCommentTool');
+      assert.ok(Object.keys(chatPermitted).includes('addCommentTool'), 'chat must permit addCommentTool');
       assert.ok(heartbeatToolIds.includes('addCommentTool'), 'heartbeat must include addCommentTool');
+      assert.ok(!chatRegistered.includes('addCommentTool'), 'chat step 0 does not register non-core addComment');
     });
 
     it('should NOT include web-search when toolset is not assigned', async () => {
@@ -143,15 +148,16 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
       const chatAgent = await createChatAgentWithSkills(record, undefined, stubDeps());
       const heartbeatTools = await assembleAgentTools(record);
 
-      const chatToolIds = await chatToolKeys(chatAgent);
+      const chatRegistered = await chatToolKeys(chatAgent);
+      const chatPermitted = Object.keys(await assembleAgentTools(record, { chatTaskTools: true }));
       const heartbeatToolIds = Object.keys(heartbeatTools);
 
       // Non-vacuity guard (S189-S1a): the negative asserts below pass trivially if the
       // tool lists come back empty, so pin an always-present meta tool first.
-      assert.ok(chatToolIds.includes('listToolsTool'), 'chat tool list must be populated (meta tool present)');
+      assert.ok(chatRegistered.includes('listToolsTool'), 'chat tool list must be populated (meta tool present)');
       assert.ok(heartbeatToolIds.includes('getToolDetailsTool'), 'heartbeat tool list must be populated (meta tool present)');
 
-      assert.ok(!chatToolIds.includes('searxngSearchTool'), 'chat must not include searxngSearchTool');
+      assert.ok(!chatPermitted.includes('searxngSearchTool'), 'chat must not permit searxngSearchTool');
       assert.ok(!heartbeatToolIds.includes('searxngSearchTool'), 'heartbeat must not include searxngSearchTool');
     });
 
@@ -166,11 +172,13 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
       const chatAgent = await createChatAgentWithSkills(record, undefined, stubDeps());
       const heartbeatTools = await assembleAgentTools(record);
 
-      const chatToolIds = await chatToolKeys(chatAgent);
+      const chatRegistered = await chatToolKeys(chatAgent);
+      const chatPermitted = Object.keys(await assembleAgentTools(record, { chatTaskTools: true }));
       const heartbeatToolIds = Object.keys(heartbeatTools);
 
-      assert.ok(chatToolIds.includes('createApprovalTool'), 'chat must include createApprovalTool');
+      assert.ok(chatPermitted.includes('createApprovalTool'), 'chat must permit createApprovalTool');
       assert.ok(heartbeatToolIds.includes('createApprovalTool'), 'heartbeat must include createApprovalTool');
+      assert.ok(!chatRegistered.includes('createApprovalTool'), 'chat step 0 does not register non-core approvals');
     });
 
     it('should have equal tool sets for same agent config', async () => {
@@ -185,8 +193,10 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
 
       const chatAgent = await createChatAgentWithSkills(record, { companySettings }, stubDeps());
       const heartbeatTools = await assembleAgentTools(record, { companySettings });
+      const chatPermittedTools = await assembleAgentTools(record, { companySettings, chatTaskTools: true });
 
-      const chatToolIds = new Set(await chatToolKeys(chatAgent));
+      const chatRegistered = await chatToolKeys(chatAgent);
+      const chatToolIds = new Set(Object.keys(chatPermittedTools));
       const heartbeatToolIds = new Set(Object.keys(heartbeatTools));
 
       // TASK-1: chat runs the heartbeat toolset PLUS the seven private chat-task list tools.
@@ -203,6 +213,7 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
         assert.ok(chatToolIds.has(toolId), `chat must include chat-task tool ${toolId}`);
         assert.ok(!heartbeatToolIds.has(toolId), `heartbeat must not include chat-task tool ${toolId}`);
       }
+      assert.ok(chatRegistered.length < chatToolIds.size, 'chat Agent registers the core subset, not every permitted schema');
     });
   });
 

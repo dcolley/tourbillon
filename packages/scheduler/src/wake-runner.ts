@@ -134,7 +134,7 @@ async function persistContextBudgetSnapshot(
   const kind = isHarnessAdapter(agentRecord.adapterType) ? 'harness' : 'durable';
   
   const { resolveContextBudget, createContextBudgetSnapshot, parseCompanySettings } = await import('@tourbillon/shared');
-  const { assembleAgentTools, assembleAgentSystemPrompt } = await import('@tourbillon/mastra');
+  const { assembleAgentTools, assembleAgentSystemPrompt, prepareOnDemandTools } = await import('@tourbillon/mastra');
   
   const budget = resolveContextBudget({
     maxContextTokens: generationOptions?.maxContextTokens ?? runtimeConfig.model?.maxContextTokens,
@@ -156,7 +156,10 @@ async function persistContextBudgetSnapshot(
       allowedMcpServerIds: company?.allowedMcpServerIds ?? [],
       companySettings,
     });
-    toolSchemas = Object.values(tools);
+    // Step 0 sends core schemas plus search/load meta-tools, not the full permitted set.
+    // The two meta-tools are injected by ToolSearchProcessor at step time; counting the
+    // core set is the stable prefix the budget snapshot can see before the run starts.
+    toolSchemas = Object.values(prepareOnDemandTools(agentRecord, tools).agentTools);
     
     systemPrompt = await assembleAgentSystemPrompt(agentRecord);
   } catch (err) {

@@ -96,6 +96,8 @@ export const HARNESS_TEST_FILES = [
   // TB-386 (MUST-5): the #106 live-route guard cells (anon 401 / agent 403 / foreign
   // company 404 / own 200) — security kills (A01/A02) need a CI-run killer.
   'app/api/board-guarded-routes.test.ts',
+  // #392: core-only heartbeat steps send fewer schemas; a non-core tool loads in-wake.
+  'lib/harness/on-demand-tool-schemas-392.test.ts',
 ];
 
 const HARNESS_DIR = 'lib/harness';

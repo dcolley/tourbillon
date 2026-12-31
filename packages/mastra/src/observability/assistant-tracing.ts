@@ -100,7 +100,7 @@ export function buildAssistantTracingOptions(
       `agent:${clean(input.agentUrlKey) ?? input.agentId}`,
       `view:${ASSISTANT_TRACE_VIEW}`,
     ],
-    requestContextKeys: ['runId', 'agentId', 'companyId'],
+    requestContextKeys: ['runId', 'agentId', 'companyId', 'toolSchemaCount', 'toolSchemaBytes'],
   };
 }
 

@@ -36,6 +36,7 @@ import {
   toMastraDefaultOptions,
 } from './model-settings';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
+import { ON_DEMAND_TOOLS_PROMPT, prepareOnDemandTools } from './tool-search';
 import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { getMastraInstance } from './mastra-instance';
 import { buildChatWorkspace } from './execution-workspace';
@@ -86,7 +87,7 @@ Rules:
 - Never create company issues to track your own chat to-dos. If your list is empty, say so — do not invent items. The human may edit the list by talking ("drop the second one", "rename X", "add Y"); apply the change with the list tools.
 - Background **Run Tasks** (your chat tasks running asynchronously) report progress into this conversation as \`<task-progress …>\` signal blocks (\`started\` / \`done\` / needs another look / needs a decision). These are **system notifications, not the human** — do not quote them as user messages; use them to keep the human informed when relevant, and act on \`needs a decision\` by asking them the actual question.
 - When methodology is needed, call \`getSkill(slug)\` first.
-- When unsure what tools you have or how to use them, call \`listTools\` and \`getToolDetails(id)\`.
+- A small core set of tools is already available. For any other permitted tool, call \`load_tool\` with the tool id (or a list of ids) before first use. \`listTools\`, \`getToolDetails(id)\`, and \`search_tools\` help you find the right id.
 - Stay in the conversation; do not end with "EXIT".
 - Page context may appear in a \`[Dashboard context]\` block on the human's message — treat that as authoritative for "this issue/goal/project".`;
 
@@ -190,11 +191,8 @@ function assembleChatSystemPrompt(
     parts.push(`---\n\n${catalogSection}`);
   }
 
-  // Tool discovery: listTools and getToolDetails are available for on-demand schema lookup.
   if (toolIds.length > 0) {
-    parts.push(
-      `---\n\n## Tools (on demand)\n\nYou have ${toolIds.length} tools available. Use \`listTools\` for a compact catalog and \`getToolDetails(id)\` for full schemas when needed.`,
-    );
+    parts.push(`---\n\n${ON_DEMAND_TOOLS_PROMPT}\n\nYou have ${toolIds.length} permitted tools.`);
   }
 
   return parts.join('\n\n');
@@ -336,6 +334,10 @@ export async function createChatAgentWithSkills(
   // CHAT-5: a thread may pick another model, provider and effort than the agent's.
   const effectiveRecord = chatEffectiveRecord(agentRecord, options);
   const tools = await assembleAgentTools(effectiveRecord, { ...options, chatTaskTools: true });
+  const onDemand = prepareOnDemandTools(effectiveRecord, tools, {
+    chat: true,
+    enabled: options?.onDemandTools !== false,
+  });
   const prepared = await prepareAgentSkills(effectiveRecord, { mode: 'chat' });
   const toolIds = Object.values(tools)
     .map((t) =>
@@ -402,7 +404,7 @@ export async function createChatAgentWithSkills(
     model: (deps?.getLanguageModel ?? getLanguageModelForAgent)(modelSource, providerRecord, {
       apiModeOverride: chatApiMode,
     }),
-    tools: tools as never,
+    tools: onDemand.agentTools as never,
     // CONCIERGE-OM: chat Agent gets the chat-scoped Memory (forced OM when a
     // model is resolvable) — same instance as the chat controller, not the
     // heartbeat-resolution Memory cache. The 'chat' scope argument is pinned by
@@ -412,7 +414,7 @@ export async function createChatAgentWithSkills(
       effectiveRecord.runtimeConfig as AgentRuntimeConfig,
       'chat',
     ),
-    inputProcessors,
+    inputProcessors: [...onDemand.processors, ...inputProcessors],
     outputProcessors: [createSecretMessageRedactionProcessor()],
     ...toMastraDefaultOptions(generationOptions),
   });

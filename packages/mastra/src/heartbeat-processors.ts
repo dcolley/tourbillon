@@ -38,9 +38,10 @@ export function resolveHeartbeatContextBudget(
 }
 
 export function buildHeartbeatInputProcessors(
-  options?: { limit?: number },
+  options?: { limit?: number; prepend?: InputProcessorOrWorkflow[] },
 ): InputProcessorOrWorkflow[] {
   return [
+    ...(options?.prepend ?? []),
     new TokenLimiterProcessor({
       limit: options?.limit ?? resolveHeartbeatContextTokenLimit(),
       // Prefer contiguous recent history so the current tool loop stays coherent.

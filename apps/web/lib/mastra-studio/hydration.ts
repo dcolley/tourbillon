@@ -158,6 +158,8 @@ const defaultDeps: StudioHydrationDeps = {
       allowedMcpServerIds: options.allowedMcpServerIds,
       companySettings: options.companySettings as never,
       toolFilter: options.toolFilter,
+      // Studio lists Agent tools directly; keep the full permitted set registered.
+      onDemandTools: false,
     }),
   register: defaultRegister,
 };

@@ -50,6 +50,10 @@ import {
 import { getMastraInstance } from './mastra-instance';
 import { isMastraTracingEnabled } from '@tourbillon/shared';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
+import {
+  ON_DEMAND_TOOLS_PROMPT,
+  prepareOnDemandTools,
+} from './tool-search';
 import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { requireDatabaseUrl } from '@tourbillon/db/database-url';
 
@@ -225,6 +229,11 @@ export interface AssembleAgentToolsOptions {
    * assigned (C3e). Heartbeat/chat paths never set this.
    */
   toolFilter?: (tools: Record<string, unknown>) => Record<string, unknown>;
+  /**
+   * When false, every permitted tool schema is registered on the Agent (Studio).
+   * Heartbeats and chat default to on-demand schemas (#392).
+   */
+  onDemandTools?: boolean;
 }
 
 export async function assembleAgentTools(
@@ -317,7 +326,7 @@ export async function shouldAttachCodeExecutionWorkspace(
 
 export async function assembleAgentSystemPrompt(agentRecord: AgentRecord): Promise<string> {
   const prepared = await prepareAgentSkills(agentRecord);
-  return assembleSystemPrompt(agentRecord, prepared);
+  return assembleSystemPrompt(agentRecord, prepared, true);
 }
 
 /**
@@ -335,9 +344,13 @@ export async function createAgentWithSkills(
 ): Promise<Agent> {
   const assembled = await assembleAgentTools(agentRecord, options);
   const tools = options?.toolFilter ? options.toolFilter(assembled) : assembled;
+  const onDemand = prepareOnDemandTools(agentRecord, tools, {
+    chat: Boolean(options?.chatTaskTools),
+    enabled: options?.onDemandTools !== false,
+  });
 
   const prepared = await prepareAgentSkills(agentRecord);
-  const systemPrompt = assembleSystemPrompt(agentRecord, prepared);
+  const systemPrompt = assembleSystemPrompt(agentRecord, prepared, options?.onDemandTools !== false);
 
   const providerOverrides = modelProviderOverridesFromAgent(
     agentRecord.adapterType,
@@ -360,7 +373,10 @@ export async function createAgentWithSkills(
   });
   const generationOptions = resolveAgentGenerationOptions(agentRecord, providerRecord);
   const contextBudget = resolveAgentContextBudget(agentRecord, providerRecord, 'durable');
-  const inputProcessors = buildHeartbeatInputProcessors({ limit: contextBudget.limiterLimit });
+  const inputProcessors = buildHeartbeatInputProcessors({
+    limit: contextBudget.limiterLimit,
+    prepend: onDemand.processors,
+  });
 
   console.log(
     formatTrace('agent-factory', { agentId: agentRecord.id, agentName: agentRecord.name }, 'agent ready', {
@@ -374,6 +390,8 @@ export async function createAgentWithSkills(
       apiBase: getInternalApiUrl(),
       toolCount: Object.keys(tools).length,
       tools: Object.keys(tools),
+      coreToolCount: Object.keys(onDemand.agentTools).length,
+      searchableToolCount: onDemand.searchableCount,
       skillCount: prepared.catalog.length,
       alwaysInlineSkills: prepared.alwaysInline.map((s) => s.slug),
       onDemandSkills: prepared.catalog.filter((s) => !s.alwaysInline).map((s) => s.slug),
@@ -392,7 +410,7 @@ export async function createAgentWithSkills(
     name: agentRecord.name,
     instructions: systemPrompt,
     model: getLanguageModelForAgent(agentRecord, providerRecord),
-    tools: tools as any,
+    tools: onDemand.agentTools as any,
     memory: await getAgentMemory(options?.companySettings ?? null, agentRecord.runtimeConfig as AgentRuntimeConfig),
     inputProcessors,
     outputProcessors: [createSecretMessageRedactionProcessor()],
@@ -428,6 +446,7 @@ export async function createDurableAgentWithSkills(
 function assembleSystemPrompt(
   agentRecord: AgentRecord,
   prepared: Awaited<ReturnType<typeof prepareAgentSkills>>,
+  onDemandTools = true,
 ): string {
   const parts: string[] = [];
 
@@ -447,6 +466,10 @@ function assembleSystemPrompt(
   const catalogSection = formatSkillsCatalogSection(prepared.catalog);
   if (catalogSection) {
     parts.push(`---\n\n${catalogSection}`);
+  }
+
+  if (onDemandTools) {
+    parts.push(`---\n\n${ON_DEMAND_TOOLS_PROMPT}`);
   }
 
   return parts.join('\n\n');

@@ -71,6 +71,8 @@ function buildObservability(): Observability | undefined {
           'goalId',
           'projectId',
           'jobId',
+          'toolSchemaCount',
+          'toolSchemaBytes',
         ],
         excludeSpanTypes,
         spanOutputProcessors: buildSpanOutputProcessors(),

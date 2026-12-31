@@ -11,6 +11,7 @@ import {
 } from '@tourbillon/shared';
 import { randomUUID } from 'crypto';
 import { resolveSpanErrorText } from './resolve-span-error-text';
+import { TOOL_SCHEMA_BYTES_KEY, TOOL_SCHEMA_COUNT_KEY } from '../tool-search';
 
 const SPAN_TYPE_MAP: Partial<Record<SpanType, ObservabilityEventType>> = {
   [SpanType.AGENT_RUN]: 'agent_run',
@@ -63,19 +64,44 @@ function capPayload(value: unknown, maxBytes: number): Record<string, unknown> {
   };
 }
 
-function readContextValue(ctx: unknown, key: string): string | undefined {
+function readContextRaw(ctx: unknown, key: string): unknown {
   if (
     ctx &&
     typeof ctx === 'object' &&
     'get' in ctx &&
     typeof (ctx as { get: unknown }).get === 'function'
   ) {
-    return asString((ctx as { get: (k: string) => unknown }).get(key));
+    return (ctx as { get: (k: string) => unknown }).get(key);
   }
   if (ctx && typeof ctx === 'object') {
-    return asString((ctx as Record<string, unknown>)[key]);
+    return (ctx as Record<string, unknown>)[key];
   }
   return undefined;
+}
+
+function readContextValue(ctx: unknown, key: string): string | undefined {
+  return asString(readContextRaw(ctx, key));
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function readToolSchemaStats(span: AnyExportedSpan): {
+  toolSchemaCount?: number;
+  toolSchemaBytes?: number;
+} {
+  const meta = (span.metadata ?? {}) as Record<string, unknown>;
+  const count =
+    asFiniteNumber(readContextRaw(span.requestContext, TOOL_SCHEMA_COUNT_KEY)) ??
+    asFiniteNumber(meta[TOOL_SCHEMA_COUNT_KEY]);
+  const bytes =
+    asFiniteNumber(readContextRaw(span.requestContext, TOOL_SCHEMA_BYTES_KEY)) ??
+    asFiniteNumber(meta[TOOL_SCHEMA_BYTES_KEY]);
+  return {
+    ...(count !== undefined ? { toolSchemaCount: count } : {}),
+    ...(bytes !== undefined ? { toolSchemaBytes: bytes } : {}),
+  };
 }
 
 function extractContext(span: AnyExportedSpan): {
@@ -241,6 +267,7 @@ export function mapExportedSpanToEvent(span: AnyExportedSpan): NewAgentObservabi
 
   const status = mapStatus(span);
   let errorText = resolveSpanErrorText(span);
+  const toolSchemaStats = eventType === 'model_step' ? readToolSchemaStats(span) : {};
   
   // For system-message tripwire, enhance error text with token counts
   if (status === 'error' && !span.errorInfo && span.output && isSystemMessageTripwire(span.output)) {
@@ -278,6 +305,7 @@ export function mapExportedSpanToEvent(span: AnyExportedSpan): NewAgentObservabi
         entityType: span.entityType,
         entityId: span.entityId,
         entityName: span.entityName,
+        ...toolSchemaStats,
       },
       maxPayloadBytes
     ),

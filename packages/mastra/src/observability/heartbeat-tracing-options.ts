@@ -61,6 +61,8 @@ export function buildHeartbeatTracingOptions(
       'goalId',
       'projectId',
       'jobId',
+      'toolSchemaCount',
+      'toolSchemaBytes',
     ],
     ...(input.traceId ? { traceId: input.traceId } : {}),
   };

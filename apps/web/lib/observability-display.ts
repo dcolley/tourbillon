@@ -570,11 +570,20 @@ export function buildEventTimeline(event: {
 
   if (isModelStepEvent(event.eventType, event.name)) {
     const step = extractModelStepOutput(payload);
+    const schemaCount = payload.toolSchemaCount;
+    const schemaBytes = payload.toolSchemaBytes;
+    const schemaLabel =
+      typeof schemaCount === 'number'
+        ? typeof schemaBytes === 'number'
+          ? `${schemaCount} tool schemas · ${schemaBytes} B`
+          : `${schemaCount} tool schemas`
+        : null;
     if (step) {
       const metaParts: string[] = [];
       if (step.stepIndex != null) metaParts.push(`Step ${step.stepIndex}`);
       if (step.finishReason) metaParts.push(`finish: ${step.finishReason}`);
       if (step.outputTokens != null) metaParts.push(`${step.outputTokens} output tok`);
+      if (schemaLabel) metaParts.push(schemaLabel);
       if (metaParts.length > 0) {
         entries.push({ kind: 'info', label: metaParts.join(' · ') });
       }
@@ -602,6 +611,10 @@ export function buildEventTimeline(event: {
         entries.push({ kind: 'info', label: 'No text or tool calls in step output' });
       }
 
+      return entries;
+    }
+    if (schemaLabel) {
+      entries.push({ kind: 'info', label: schemaLabel });
       return entries;
     }
   }

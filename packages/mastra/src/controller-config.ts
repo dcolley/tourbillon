@@ -32,6 +32,7 @@ import {
 import { buildChatWorkspace, buildCodeExecutionWorkspace } from './execution-workspace';
 import { agentNeedsMcpTools } from '@tourbillon/shared/mcp-registry';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
+import { prepareOnDemandTools } from './tool-search';
 import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { getMastraInstance } from './mastra-instance';
 
@@ -96,7 +97,11 @@ async function buildBackingAgent(
   agentRecord: AgentRecord,
   options?: AssembleAgentToolsOptions,
 ): Promise<Agent> {
-  const tools = await assembleAgentTools(agentRecord, options);
+  const assembled = await assembleAgentTools(agentRecord, options);
+  const onDemand = prepareOnDemandTools(agentRecord, assembled, {
+    chat: Boolean(options?.chatTaskTools),
+    enabled: options?.onDemandTools !== false,
+  });
   const systemPrompt = await assembleAgentSystemPrompt(agentRecord);
   const codeExecutionEnabled = await shouldAttachCodeExecutionWorkspace(agentRecord);
   // PRV-1: honour the company's provider switches (the wake runner records the warning).
@@ -110,9 +115,12 @@ async function buildBackingAgent(
     name: agentRecord.name,
     instructions: systemPrompt,
     model: getLanguageModelForAgent(agentRecord, providerRecord),
-    tools: tools as any,
+    tools: onDemand.agentTools as any,
     memory: await getAgentMemory(options?.companySettings ?? null, agentRecord.runtimeConfig as AgentRuntimeConfig),
-    inputProcessors: buildHeartbeatInputProcessors({ limit: contextBudget.limiterLimit }),
+    inputProcessors: buildHeartbeatInputProcessors({
+      limit: contextBudget.limiterLimit,
+      prepend: onDemand.processors,
+    }),
     outputProcessors: [createSecretMessageRedactionProcessor()],
     ...(codeExecutionEnabled ? { workspace: buildCodeExecutionWorkspace() } : {}),
     ...toMastraDefaultOptions(generationOptions),
