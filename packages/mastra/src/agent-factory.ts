@@ -338,9 +338,16 @@ export async function assembleAgentSystemPrompt(agentRecord: AgentRecord): Promi
  *
  * Skills: control-plane is inlined; other skills are listed in a catalog and loaded via getSkill.
  */
+export interface HeartbeatAssemblyDeps {
+  getMemory?: typeof getAgentMemory;
+  resolveProviderRow?: typeof resolveAgentProviderRow;
+  getLanguageModel?: typeof getLanguageModelForAgent;
+}
+
 export async function createAgentWithSkills(
   agentRecord: AgentRecord,
-  options?: AssembleAgentToolsOptions
+  options?: AssembleAgentToolsOptions,
+  deps?: HeartbeatAssemblyDeps,
 ): Promise<Agent> {
   const assembled = await assembleAgentTools(agentRecord, options);
   const tools = options?.toolFilter ? options.toolFilter(assembled) : assembled;
@@ -357,7 +364,9 @@ export async function createAgentWithSkills(
     agentRecord.adapterConfig,
   );
   // PRV-1: honour the company's provider switches (the wake runner records the warning).
-  const { row: providerRow } = await resolveAgentProviderRow(agentRecord, { context: 'heartbeat' });
+  const { row: providerRow } = await (deps?.resolveProviderRow ?? resolveAgentProviderRow)(agentRecord, {
+    context: 'heartbeat',
+  });
   const providerRecord = providerRow ? llmProviderRowToRecord(providerRow) : null;
   const providerConfig = resolveModelProviderConfig(
     providerOverrides,
@@ -409,9 +418,12 @@ export async function createAgentWithSkills(
     id: agentRecord.id,
     name: agentRecord.name,
     instructions: systemPrompt,
-    model: getLanguageModelForAgent(agentRecord, providerRecord),
+    model: (deps?.getLanguageModel ?? getLanguageModelForAgent)(agentRecord, providerRecord),
     tools: onDemand.agentTools as any,
-    memory: await getAgentMemory(options?.companySettings ?? null, agentRecord.runtimeConfig as AgentRuntimeConfig),
+    memory: await (deps?.getMemory ?? getAgentMemory)(
+      options?.companySettings ?? null,
+      agentRecord.runtimeConfig as AgentRuntimeConfig,
+    ),
     inputProcessors,
     outputProcessors: [createSecretMessageRedactionProcessor()],
     ...(codeExecutionEnabled ? { workspace: buildCodeExecutionWorkspace() } : {}),

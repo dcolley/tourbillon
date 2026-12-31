@@ -12,11 +12,16 @@ import {
   TOOL_SCHEMA_BYTES_KEY,
   TOOL_SCHEMA_COUNT_KEY,
   ToolSchemaStatsProcessor,
+  heartbeatStepZeroBudgetTools,
   measureToolSchemas,
   orderTools,
   prepareOnDemandTools,
   splitToolsForSearch,
 } from './tool-search';
+import { REQUEST_WIDGET_SPECS_KEY } from './tools/widget-tools';
+import { assembleAgentTools } from './agent-factory';
+
+process.env.DATABASE_URL ??= 'postgres://ci:ci@127.0.0.1:1/unused';
 
 function fakeTool(id: string, execute?: (input: unknown) => Promise<unknown> | unknown) {
   return createTool({
@@ -27,15 +32,71 @@ function fakeTool(id: string, execute?: (input: unknown) => Promise<unknown> | u
   });
 }
 
-function agentRecord(role = 'engineer') {
+function agentRecord(role = 'engineer', assignedToolsets: string[] = []) {
   return {
     id: 'agent-392',
     companyId: 'company-392',
     name: 'Engineer',
     urlKey: 'eng',
     role,
+    assignedToolsets,
     runtimeConfig: {},
+    mcpServerIds: [],
   } as never;
+}
+
+function toolIds(tools: Record<string, unknown>): string[] {
+  return Object.values(tools).map((tool) => (tool as { id?: string }).id ?? '');
+}
+
+async function probeRequestTools(
+  prepared: ReturnType<typeof prepareOnDemandTools>,
+  requestTools: Record<string, unknown>,
+  requestContext: RequestContext,
+) {
+  const systems: string[] = [];
+  let currentTools = requestTools;
+  for (const processor of prepared.processors as Array<{ processInputStep?: (args: never) => Promise<unknown> | unknown }>) {
+    if (!processor.processInputStep) continue;
+    const result = (await processor.processInputStep({
+      tools: currentTools,
+      messageList: { addSystem(text: string) { systems.push(text); } },
+      messages: [],
+      requestContext,
+      stepNumber: 0,
+    } as never)) as { tools?: Record<string, unknown> } | void;
+    if (result && typeof result === 'object' && result.tools) currentTools = result.tools;
+  }
+  return { stepTools: currentTools, catalog: systems.join('\n') };
+}
+
+async function assertDeniedEverywhere(
+  stepTools: Record<string, unknown>,
+  catalog: string,
+  requestContext: RequestContext,
+  deniedId: string,
+) {
+  assert.ok(!toolIds(stepTools).includes(deniedId), `${deniedId} must not be visible at step 0`);
+  assert.ok(!catalog.includes(deniedId), `${deniedId} must not appear in the injected catalog`);
+  const loadTool = stepTools.load_tool as {
+    execute: (
+      input: { toolName: string },
+      ctx: { requestContext: RequestContext },
+    ) => Promise<{ success: boolean }>;
+  };
+  const loaded = await loadTool.execute({ toolName: deniedId }, { requestContext });
+  assert.equal(loaded.success, false, `load_tool must refuse ${deniedId}`);
+  const searchTool = stepTools.search_tools as {
+    execute: (
+      input: { query: string },
+      ctx: { requestContext: RequestContext },
+    ) => Promise<{ results: Array<{ name: string }> }>;
+  };
+  const searched = await searchTool.execute({ query: deniedId }, { requestContext });
+  assert.ok(
+    !searched.results.some((result) => result.name === deniedId),
+    `search_tools must not reveal ${deniedId}`,
+  );
 }
 
 async function runProcessors(
@@ -172,6 +233,9 @@ describe('#392 on-demand tool schemas', () => {
     const prepared = prepareOnDemandTools(agentRecord(), tools, { chat: true });
     const requestContext = new RequestContext();
     requestContext.set('mastra__threadId', 'thread-392-chat-widget');
+    requestContext.set(REQUEST_WIDGET_SPECS_KEY, [
+      { name: 'pickOne', version: 1, description: 'pick one', propsSchema: z.object({}) },
+    ]);
     const stepTools = await runProcessors(
       prepared.processors as never,
       {
@@ -205,7 +269,7 @@ describe('#392 on-demand tool schemas', () => {
       getToolDetailsTool: fakeTool('getToolDetails'),
       addCommentTool: fakeTool('addComment'),
     };
-    const prepared = prepareOnDemandTools(agentRecord(), tools);
+    const prepared = prepareOnDemandTools(agentRecord(), tools, { controllerBuiltins: true });
     const requestContext = new RequestContext();
     requestContext.set('mastra__threadId', 'thread-392-heartbeat-task');
     const requestTools = {
@@ -321,5 +385,92 @@ describe('#392 on-demand tool schemas', () => {
     assert.deepEqual(ids, sorted, 'step tools must stay sorted by id after load_tool');
     const again = await runProcessors(prepared.processors as never, prepared.agentTools, requestContext);
     assert.deepEqual(Object.keys(again), Object.keys(step1));
+  });
+
+  it('refuses ungranted browser, workspace, and unknown request tools by source', async () => {
+    const tools = {
+      getInboxTool: fakeTool('getInbox'),
+      listToolsTool: fakeTool('listTools'),
+      getToolDetailsTool: fakeTool('getToolDetails'),
+      addCommentTool: fakeTool('addComment'),
+    };
+    const prepared = prepareOnDemandTools(agentRecord('engineer', []), tools, { controllerBuiltins: true });
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-source-deny');
+    const { stepTools, catalog } = await probeRequestTools(
+      prepared,
+      {
+        ...prepared.agentTools,
+        browser_goto: fakeTool('browser_goto'),
+        mastra_workspace_execute_command: fakeTool('mastra_workspace_execute_command'),
+        read_file: fakeTool('read_file'),
+        pickOne: fakeTool('pickOne'),
+      },
+      requestContext,
+    );
+    await assertDeniedEverywhere(stepTools, catalog, requestContext, 'browser_goto');
+    await assertDeniedEverywhere(stepTools, catalog, requestContext, 'mastra_workspace_execute_command');
+    await assertDeniedEverywhere(stepTools, catalog, requestContext, 'read_file');
+    await assertDeniedEverywhere(stepTools, catalog, requestContext, 'pickOne');
+  });
+
+  it('granted browser and workspace request tools stay on demand and loadable', async () => {
+    const tools = {
+      getInboxTool: fakeTool('getInbox'),
+      listToolsTool: fakeTool('listTools'),
+      getToolDetailsTool: fakeTool('getToolDetails'),
+      addCommentTool: fakeTool('addComment'),
+    };
+    const prepared = prepareOnDemandTools(
+      agentRecord('engineer', ['browser', 'code-execution']),
+      tools,
+      { controllerBuiltins: true },
+    );
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-source-allow');
+    const { stepTools, catalog } = await probeRequestTools(
+      prepared,
+      {
+        ...prepared.agentTools,
+        browser_goto: fakeTool('browser_goto'),
+        mastra_workspace_execute_command: fakeTool('mastra_workspace_execute_command'),
+      },
+      requestContext,
+    );
+    for (const id of ['browser_goto', 'mastra_workspace_execute_command']) {
+      assert.ok(!toolIds(stepTools).includes(id), `${id} stays off step 0 until loaded`);
+      assert.ok(catalog.includes(id), `${id} must appear in the catalog when the agent is granted that access`);
+      const searchTool = stepTools.search_tools as {
+        execute: (
+          input: { query: string },
+          ctx: { requestContext: RequestContext },
+        ) => Promise<{ results: Array<{ name: string }> }>;
+      };
+      const searched = await searchTool.execute({ query: id }, { requestContext });
+      assert.ok(
+        searched.results.some((result) => result.name === id),
+        `search_tools must find granted ${id}`,
+      );
+      const loadTool = stepTools.load_tool as {
+        execute: (
+          input: { toolName: string },
+          ctx: { requestContext: RequestContext },
+        ) => Promise<{ success: boolean }>;
+      };
+      const loaded = await loadTool.execute({ toolName: id }, { requestContext });
+      assert.equal(loaded.success, true, `load_tool must allow granted ${id}`);
+    }
+  });
+
+  it('counts core plus search_tools and load_tool in the wake-runner budget snapshot', async () => {
+    const record = agentRecord('engineer', ['comments']);
+    const tools = await assembleAgentTools(record);
+    const prepared = prepareOnDemandTools(record, tools);
+    const snapshot = heartbeatStepZeroBudgetTools(record, tools);
+    const ids = snapshot.map((tool) => (tool as { id?: string }).id);
+    assert.equal(snapshot.length, Object.keys(prepared.agentTools).length + 2);
+    assert.ok(ids.includes('search_tools'));
+    assert.ok(ids.includes('load_tool'));
+    assert.equal(ids.filter((id) => id === 'search_tools' || id === 'load_tool').length, 2);
   });
 });

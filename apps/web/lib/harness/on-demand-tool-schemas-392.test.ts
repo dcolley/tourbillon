@@ -154,6 +154,59 @@ describe('#392 on-demand heartbeat tool schemas', () => {
     assert.ok(!searched.results.some((result) => result.name === 'createGoal' || result.name === 'createApproval'));
   });
 
+  it('ungranted browser, workspace, and unknown request tools are refused by source', async () => {
+    const record = engineerRecord();
+    const tools = await assembleAgentTools(record);
+    const prepared = prepareOnDemandTools(record, tools, { controllerBuiltins: true });
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-ci-source-deny');
+    const systems: string[] = [];
+    let currentTools: Record<string, unknown> = {
+      ...prepared.agentTools,
+      browser_goto: { id: 'browser_goto', description: 'goto' },
+      mastra_workspace_execute_command: { id: 'mastra_workspace_execute_command', description: 'exec' },
+      read_file: { id: 'read_file', description: 'read' },
+    };
+    for (const processor of prepared.processors as Array<{ processInputStep?: (args: never) => Promise<unknown> | unknown }>) {
+      if (!processor.processInputStep) continue;
+      const result = (await processor.processInputStep({
+        tools: currentTools,
+        messageList: { addSystem(text: string) { systems.push(text); } },
+        messages: [],
+        requestContext,
+        stepNumber: 0,
+      } as never)) as { tools?: Record<string, unknown> } | void;
+      if (result && typeof result === 'object' && result.tools) currentTools = result.tools;
+    }
+    const catalog = systems.join('\n');
+    const ids = Object.values(currentTools).map((tool) => (tool as { id?: string }).id);
+    for (const denied of ['browser_goto', 'mastra_workspace_execute_command', 'read_file']) {
+      assert.ok(!ids.includes(denied), `${denied} must not be visible at step 0`);
+      assert.ok(!catalog.includes(denied), `${denied} must not appear in the injected catalog`);
+    }
+    const loadTool = currentTools.load_tool as {
+      execute: (
+        input: { toolName: string },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ success: boolean }>;
+    };
+    const searchTool = currentTools.search_tools as {
+      execute: (
+        input: { query: string },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ results: Array<{ name: string }> }>;
+    };
+    for (const denied of ['browser_goto', 'mastra_workspace_execute_command', 'read_file']) {
+      const loaded = await loadTool.execute({ toolName: denied }, { requestContext });
+      assert.equal(loaded.success, false, `load_tool must refuse ${denied}`);
+      const searched = await searchTool.execute({ query: denied }, { requestContext });
+      assert.ok(
+        !searched.results.some((result) => result.name === denied),
+        `search_tools must not reveal ${denied}`,
+      );
+    }
+  });
+
   it('a heartbeat can discover and use a non-core tool in the same wake', async () => {
     const record = engineerRecord();
     const tools = await assembleAgentTools(record);

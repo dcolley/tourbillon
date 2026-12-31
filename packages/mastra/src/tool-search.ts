@@ -1,13 +1,9 @@
 import { ToolSearchProcessor, type InputProcessorOrWorkflow, type Processor } from '@mastra/core/processors';
 import type { Tool } from '@mastra/core/tools';
 import type { Agent as AgentRecord } from '@tourbillon/db';
-import {
-  ALL_ASSIGNABLE_TOOL_IDS,
-  CHAT_CORE_TOOL_IDS,
-  resolveCoreToolIds,
-  type AgentRuntimeConfig,
-} from '@tourbillon/shared';
+import { resolveCoreToolIds, type AgentRuntimeConfig } from '@tourbillon/shared';
 import { serializeToolInputSchema } from './tools/tool-schema-serialize';
+import { REQUEST_WIDGET_SPECS_KEY } from './tools/widget-tools';
 
 export const TOOL_SCHEMA_COUNT_KEY = 'toolSchemaCount';
 export const TOOL_SCHEMA_BYTES_KEY = 'toolSchemaBytes';
@@ -31,57 +27,11 @@ export const CONTROLLER_BUILTIN_CORE_TOOL_IDS = [
 const META_TOOL_IDS = new Set(['search_tools', 'load_tool']);
 const CONTROLLER_BUILTIN_CORE_TOOL_ID_SET = new Set<string>(CONTROLLER_BUILTIN_CORE_TOOL_IDS);
 
-/** Catalog ids assembleAgentTools can grant. Unassigned members of this set stay hidden. */
-const KNOWN_CATALOG_TOOL_IDS = new Set<string>([
-  ...ALL_ASSIGNABLE_TOOL_IDS,
-  ...CHAT_CORE_TOOL_IDS,
-  'getDateTime',
-  'getIdentity',
-  'getInbox',
-  'checkoutIssue',
-  'getHeartbeatContext',
-  'getComments',
-  'updateIssue',
-  'search',
-  'listWorkspaceFiles',
-  'readWorkspaceFile',
-  'writeWorkspaceFile',
-  'deleteWorkspaceFile',
-  'createSubtask',
-  'sendToAgent',
-  'getMessages',
-  'listSkills',
-  'getSkill',
-  'listTools',
-  'getToolDetails',
-  'addComment',
-  'listAgents',
-  'createApproval',
-  'listApprovals',
-  'getApproval',
-  'createAgent',
-  'getAgent',
-  'setAgentActive',
-  'setAgentHeartbeat',
-  'updateAgentProfile',
-  'updateAgentModel',
-  'updateAgentCapabilities',
-  'searxngSearch',
-  'searxngNewsSearch',
-  'webSearchTavily',
-  'nitterSearchTweets',
-  'nitterFeedUser',
-  'nitterSearchUsers',
-]);
-
-function isKnownCatalogToolId(id: string): boolean {
-  if (KNOWN_CATALOG_TOOL_IDS.has(id)) return true;
-  return (
-    id.startsWith('nitter_') ||
-    id.startsWith('mcp_') ||
-    id.startsWith('buffer_') ||
-    id.startsWith('computer')
-  );
+export interface OnDemandToolAccess {
+  /** Heartbeat AgentController leaves task_* built-ins enabled. Chat and durable agents do not. */
+  controllerBuiltins: boolean;
+  allowBrowser: boolean;
+  allowWorkspace: boolean;
 }
 
 export interface ToolSchemaStats {
@@ -146,8 +96,46 @@ export function measureToolSchemas(tools: Record<string, unknown> | undefined): 
   return { count: ids.length, bytes: Buffer.byteLength(serialized, 'utf8'), ids };
 }
 
+export function isBrowserToolId(id: string): boolean {
+  return id.startsWith('browser_');
+}
+
+export function isWorkspaceToolId(id: string): boolean {
+  return id.startsWith('mastra_workspace_');
+}
+
 export function isOnDemandRequestToolId(id: string): boolean {
-  return id.startsWith('mastra_workspace_') || id.startsWith('browser_');
+  return isWorkspaceToolId(id) || isBrowserToolId(id);
+}
+
+export function onDemandToolAccessFromAgent(
+  agentRecord: Pick<AgentRecord, 'assignedToolsets'>,
+  options?: { controllerBuiltins?: boolean },
+): OnDemandToolAccess {
+  const toolsets = agentRecord.assignedToolsets ?? [];
+  return {
+    controllerBuiltins: options?.controllerBuiltins === true,
+    allowBrowser: toolsets.includes('browser'),
+    allowWorkspace: toolsets.includes('code-execution'),
+  };
+}
+
+function requestWidgetToolIds(requestContext?: { get?: (key: string) => unknown }): Set<string> {
+  const specs = requestContext?.get?.(REQUEST_WIDGET_SPECS_KEY);
+  if (!Array.isArray(specs)) return new Set();
+  const ids = new Set<string>();
+  for (const spec of specs) {
+    if (spec && typeof spec === 'object' && 'name' in spec && typeof spec.name === 'string' && spec.name.length > 0) {
+      ids.add(spec.name);
+    }
+  }
+  return ids;
+}
+
+function grantedOnDemandRequestTool(id: string, access: OnDemandToolAccess): boolean {
+  if (isBrowserToolId(id)) return access.allowBrowser;
+  if (isWorkspaceToolId(id)) return access.allowWorkspace;
+  return false;
 }
 
 function permittedIdSet(
@@ -169,19 +157,15 @@ function permittedIdSet(
 function isAlwaysVisibleRequestTool(
   key: string,
   tool: unknown,
-  permittedIds: Set<string>,
+  access: OnDemandToolAccess,
+  widgetIds: Set<string>,
 ): boolean {
   const id = toolIdOf(key, tool);
   if (META_TOOL_IDS.has(id) || META_TOOL_IDS.has(key)) return false;
-  if (isOnDemandRequestToolId(id) || isOnDemandRequestToolId(key)) return false;
-  if (CONTROLLER_BUILTIN_CORE_TOOL_ID_SET.has(id) || CONTROLLER_BUILTIN_CORE_TOOL_ID_SET.has(key)) {
+  if (access.controllerBuiltins && (CONTROLLER_BUILTIN_CORE_TOOL_ID_SET.has(id) || CONTROLLER_BUILTIN_CORE_TOOL_ID_SET.has(key))) {
     return true;
   }
-  if (permittedIds.has(id) || permittedIds.has(key)) return false;
-  // Known catalog tools that this agent was not assembled with stay hidden even
-  // if they appear on the request. Widget names are outside that catalog.
-  if (isKnownCatalogToolId(id) || isKnownCatalogToolId(key)) return false;
-  return true;
+  return widgetIds.has(id) || widgetIds.has(key);
 }
 
 function readRecord(value: unknown): Record<string, unknown> {
@@ -210,19 +194,23 @@ export class SnapshotAlwaysVisibleRequestToolsProcessor
   readonly id = 'snapshot-always-visible-request-tools' as const;
   readonly name = 'Snapshot Always-Visible Request Tools';
 
-  constructor(private readonly permittedIds: Set<string>) {}
+  constructor(private readonly access: OnDemandToolAccess) {}
 
   async processInputStep(args: {
     tools?: Record<string, unknown>;
-    requestContext?: { set?: (key: string, value: unknown) => void };
+    requestContext?: {
+      get?: (key: string) => unknown;
+      set?: (key: string, value: unknown) => void;
+    };
   }): Promise<void> {
     const alwaysVisible: Record<string, unknown> = {};
     const resolvedIds = new Set<string>();
+    const widgetIds = requestWidgetToolIds(args.requestContext);
     for (const [key, tool] of Object.entries(args.tools ?? {})) {
       const id = toolIdOf(key, tool);
       resolvedIds.add(id);
       resolvedIds.add(key);
-      if (isAlwaysVisibleRequestTool(key, tool, this.permittedIds)) {
+      if (isAlwaysVisibleRequestTool(key, tool, this.access, widgetIds)) {
         alwaysVisible[key] = tool;
       }
     }
@@ -242,17 +230,40 @@ export class RestoreCoreToolsProcessor implements Processor<'restore-core-tools'
   readonly id = 'restore-core-tools' as const;
   readonly name = 'Restore Core Tools';
 
-  constructor(private readonly coreTools: Record<string, unknown>) {}
+  constructor(
+    private readonly coreTools: Record<string, unknown>,
+    private readonly permittedIds: Set<string> = new Set(),
+    private readonly access: OnDemandToolAccess = {
+      controllerBuiltins: false,
+      allowBrowser: false,
+      allowWorkspace: false,
+    },
+  ) {}
 
   async processInputStep(args: {
     tools?: Record<string, unknown>;
     requestContext?: { get?: (key: string) => unknown };
   }): Promise<{ tools: Record<string, unknown> }> {
-    const merged: Record<string, unknown> = { ...(args.tools ?? {}) };
+    const alwaysVisible = readRecord(args.requestContext?.get?.(ALWAYS_VISIBLE_REQUEST_TOOLS_KEY));
+    const merged: Record<string, unknown> = {};
+    for (const [key, tool] of Object.entries(args.tools ?? {})) {
+      if (
+        isSearchableToolAllowed({
+          toolName: key,
+          tool,
+          permittedIds: this.permittedIds,
+          access: this.access,
+          requestContext: args.requestContext,
+        }) ||
+        META_TOOL_IDS.has(toolIdOf(key, tool)) ||
+        META_TOOL_IDS.has(key)
+      ) {
+        merged[key] = tool;
+      }
+    }
     for (const [key, tool] of Object.entries(this.coreTools)) {
       merged[key] = tool;
     }
-    const alwaysVisible = readRecord(args.requestContext?.get?.(ALWAYS_VISIBLE_REQUEST_TOOLS_KEY));
     for (const [key, tool] of Object.entries(alwaysVisible)) {
       merged[key] = tool;
     }
@@ -279,6 +290,7 @@ function isSearchableToolAllowed(options: {
   toolName: string;
   tool: unknown;
   permittedIds: Set<string>;
+  access: OnDemandToolAccess;
   requestContext?: { get?: (key: string) => unknown };
 }): boolean {
   const id = toolIdOf(options.toolName, options.tool);
@@ -290,7 +302,7 @@ function isSearchableToolAllowed(options: {
     if (toolIdOf(key, tool) === id) return true;
   }
 
-  if (isOnDemandRequestToolId(id) || isOnDemandRequestToolId(options.toolName)) {
+  if (grantedOnDemandRequestTool(id, options.access) || grantedOnDemandRequestTool(options.toolName, options.access)) {
     const resolved = readIdSet(options.requestContext?.get?.(RESOLVED_REQUEST_TOOL_IDS_KEY));
     return resolved.has(id) || resolved.has(options.toolName);
   }
@@ -300,6 +312,7 @@ function isSearchableToolAllowed(options: {
 export function buildOnDemandToolProcessors(options: {
   coreTools: Record<string, unknown>;
   searchableTools: Record<string, unknown>;
+  access: OnDemandToolAccess;
 }): InputProcessorOrWorkflow[] {
   const permittedIds = permittedIdSet(options.coreTools, options.searchableTools);
   const search = new ToolSearchProcessor({
@@ -313,13 +326,14 @@ export function buildOnDemandToolProcessors(options: {
         toolName,
         tool,
         permittedIds,
+        access: options.access,
         requestContext,
       }),
   });
   return [
-    new SnapshotAlwaysVisibleRequestToolsProcessor(permittedIds),
+    new SnapshotAlwaysVisibleRequestToolsProcessor(options.access),
     search,
-    new RestoreCoreToolsProcessor(options.coreTools),
+    new RestoreCoreToolsProcessor(options.coreTools, permittedIds, options.access),
     new ToolSchemaStatsProcessor(),
   ];
 }
@@ -340,7 +354,7 @@ export function resolveAgentCoreToolIds(
 export function prepareOnDemandTools(
   agentRecord: AgentRecord,
   tools: Record<string, unknown>,
-  options?: { chat?: boolean; enabled?: boolean },
+  options?: { chat?: boolean; enabled?: boolean; controllerBuiltins?: boolean },
 ): {
   agentTools: Record<string, unknown>;
   processors: InputProcessorOrWorkflow[];
@@ -359,10 +373,24 @@ export function prepareOnDemandTools(
   const { core, searchable } = splitToolsForSearch(tools, coreIds);
   return {
     agentTools: core,
-    processors: buildOnDemandToolProcessors({ coreTools: core, searchableTools: searchable }),
+    processors: buildOnDemandToolProcessors({
+      coreTools: core,
+      searchableTools: searchable,
+      access: onDemandToolAccessFromAgent(agentRecord, {
+        controllerBuiltins: options?.chat ? false : options?.controllerBuiltins === true,
+      }),
+    }),
     coreIds,
     searchableCount: Object.keys(searchable).length,
   };
+}
+
+/** Core tools plus the two meta-tools the wake-runner budget snapshot counts. */
+export function heartbeatStepZeroBudgetTools(
+  agentRecord: AgentRecord,
+  tools: Record<string, unknown>,
+): unknown[] {
+  return budgetSnapshotTools(prepareOnDemandTools(agentRecord, tools).agentTools);
 }
 
 /**

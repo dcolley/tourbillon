@@ -22,6 +22,7 @@ import {
   getAgentMemory,
   shouldAttachCodeExecutionWorkspace,
   type AssembleAgentToolsOptions,
+  type HeartbeatAssemblyDeps,
 } from './agent-factory';
 import { getLanguageModelForAgent, llmProviderRowToRecord } from './provider';
 import {
@@ -96,16 +97,20 @@ export const buildHarnessPermissionRules = buildControllerPermissionRules;
 async function buildBackingAgent(
   agentRecord: AgentRecord,
   options?: AssembleAgentToolsOptions,
+  deps?: HeartbeatAssemblyDeps,
 ): Promise<Agent> {
   const assembled = await assembleAgentTools(agentRecord, options);
   const onDemand = prepareOnDemandTools(agentRecord, assembled, {
     chat: Boolean(options?.chatTaskTools),
     enabled: options?.onDemandTools !== false,
+    controllerBuiltins: true,
   });
   const systemPrompt = await assembleAgentSystemPrompt(agentRecord);
   const codeExecutionEnabled = await shouldAttachCodeExecutionWorkspace(agentRecord);
   // PRV-1: honour the company's provider switches (the wake runner records the warning).
-  const { row: providerRow } = await resolveAgentProviderRow(agentRecord, { context: 'heartbeat' });
+  const { row: providerRow } = await (deps?.resolveProviderRow ?? resolveAgentProviderRow)(agentRecord, {
+    context: 'heartbeat',
+  });
   const providerRecord = providerRow ? llmProviderRowToRecord(providerRow) : null;
   const generationOptions = resolveAgentGenerationOptions(agentRecord, providerRecord);
   const contextBudget = resolveAgentContextBudget(agentRecord, providerRecord, 'harness');
@@ -114,9 +119,12 @@ async function buildBackingAgent(
     id: agentRecord.id,
     name: agentRecord.name,
     instructions: systemPrompt,
-    model: getLanguageModelForAgent(agentRecord, providerRecord),
+    model: (deps?.getLanguageModel ?? getLanguageModelForAgent)(agentRecord, providerRecord),
     tools: onDemand.agentTools as any,
-    memory: await getAgentMemory(options?.companySettings ?? null, agentRecord.runtimeConfig as AgentRuntimeConfig),
+    memory: await (deps?.getMemory ?? getAgentMemory)(
+      options?.companySettings ?? null,
+      agentRecord.runtimeConfig as AgentRuntimeConfig,
+    ),
     inputProcessors: buildHeartbeatInputProcessors({
       limit: contextBudget.limiterLimit,
       prepend: onDemand.processors,
@@ -134,8 +142,9 @@ async function buildBackingAgent(
 export async function buildControllerModes(
   agentRecord: AgentRecord,
   options?: AssembleAgentToolsOptions,
+  deps?: HeartbeatAssemblyDeps,
 ): Promise<{ agent: Agent; modes: AgentControllerMode[] }> {
-  const agent = await buildBackingAgent(agentRecord, options);
+  const agent = await buildBackingAgent(agentRecord, options, deps);
   return {
     agent,
     modes: [

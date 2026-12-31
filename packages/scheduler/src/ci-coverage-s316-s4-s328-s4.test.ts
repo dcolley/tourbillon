@@ -257,6 +257,7 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
       [...onDemandRunner.ON_DEMAND_TEST_FILES].sort(),
       [
         'src/chat-controller.test.ts',
+        'src/heartbeat-on-demand-wiring.test.ts',
         'src/observability/map-span.test.ts',
         'src/tool-search.test.ts',
       ],
