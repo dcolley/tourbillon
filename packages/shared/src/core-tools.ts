@@ -65,6 +65,23 @@ function uniqueSorted(ids: Iterable<string>): string[] {
   return [...new Set([...ids].filter((id) => id.trim().length > 0))].sort((a, b) => a.localeCompare(b));
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/**
+ * runtimeConfig.coreTools replaces the role default only when it is an array of
+ * strings. Any other stored value falls back to the role default.
+ */
+export function readCoreToolsOverride(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (isStringArray(value)) return value;
+  console.warn(
+    '[core-tools] runtimeConfig.coreTools must be an array of strings; using the role default',
+  );
+  return undefined;
+}
+
 /**
  * Resolve the always-on core tool ids for an agent.
  * runtimeConfig.coreTools replaces the role default when present.
@@ -74,7 +91,9 @@ export function resolveCoreToolIds(
   agent: CoreToolsAgentLike,
   options?: { chat?: boolean },
 ): string[] {
-  const stored = agent.runtimeConfig?.coreTools;
+  const stored = readCoreToolsOverride(
+    (agent.runtimeConfig as { coreTools?: unknown } | null | undefined)?.coreTools,
+  );
   const base =
     stored !== undefined
       ? stored

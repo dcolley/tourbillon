@@ -30,6 +30,23 @@ function engineerRecord() {
   } as never;
 }
 
+function ceoRecord() {
+  return {
+    id: 'agent-392-ci-ceo',
+    companyId: 'company-392-ci',
+    name: 'CEO',
+    urlKey: 'ceo',
+    role: 'ceo',
+    assignedSkills: ['control-plane'],
+    assignedToolsets: ['comments', 'approvals', 'roster'],
+    runtimeConfig: {},
+    adapterType: 'lmstudio',
+    adapterConfig: {},
+    modelId: 'test-model',
+    mcpServerIds: [],
+  } as never;
+}
+
 async function runProcessors(
   processors: Array<{ processInputStep?: (args: never) => Promise<unknown> | unknown }>,
   tools: Record<string, unknown>,
@@ -64,13 +81,77 @@ describe('#392 on-demand heartbeat tool schemas', () => {
 
     const full = measureToolSchemas(tools);
     const step = measureToolSchemas(stepTools);
-    assert.ok(full.count > 10, 'sanity: engineer assembly includes the control-plane set');
-    assert.ok(step.count < full.count, `step ${step.count} schemas must be fewer than full ${full.count}`);
+    assert.equal(full.count, 26, 'engineer with comments assembles 26 permitted schemas');
+    assert.equal(step.count, 15, 'engineer step 0 sends 15 schemas (13 core + search/load)');
     assert.ok(step.bytes < full.bytes);
     assert.ok(
       !Object.values(stepTools).some((tool) => (tool as { id?: string }).id === 'addComment'),
       'addComment is permitted but not core, so step 0 must omit its schema',
     );
+  });
+
+  it('CEO step 0 sends the claimed core-plus-meta schema count', async () => {
+    const record = ceoRecord();
+    const tools = await assembleAgentTools(record);
+    const prepared = prepareOnDemandTools(record, tools);
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-ci-ceo');
+    const stepTools = await runProcessors(prepared.processors as never, prepared.agentTools, requestContext);
+
+    const full = measureToolSchemas(tools);
+    const step = measureToolSchemas(stepTools);
+    assert.equal(full.count, 37, 'CEO with comments/approvals/roster assembles 37 permitted schemas');
+    assert.equal(step.count, 21, 'CEO step 0 sends 21 schemas (19 core + search/load)');
+    assert.ok(step.bytes < full.bytes);
+  });
+
+  it('unassigned tools are absent from the searchable catalog and cannot be loaded', async () => {
+    const record = engineerRecord();
+    const tools = await assembleAgentTools(record);
+    const prepared = prepareOnDemandTools(record, tools);
+    assert.ok(!('createGoalTool' in tools), 'engineer fixture must not assemble createGoal');
+    assert.ok(
+      !Object.values(prepared.agentTools).some((tool) => (tool as { id?: string }).id === 'createGoal'),
+      'createGoal is not core',
+    );
+
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-ci-deny');
+    const systems: string[] = [];
+    let currentTools = prepared.agentTools;
+    for (const processor of prepared.processors as Array<{ processInputStep?: (args: never) => Promise<unknown> | unknown }>) {
+      if (!processor.processInputStep) continue;
+      const result = (await processor.processInputStep({
+        tools: currentTools,
+        messageList: { addSystem(text: string) { systems.push(text); } },
+        messages: [],
+        requestContext,
+        stepNumber: 0,
+      } as never)) as { tools?: Record<string, unknown> } | void;
+      if (result && typeof result === 'object' && result.tools) currentTools = result.tools;
+    }
+    const catalog = systems.join('\n');
+    assert.ok(catalog.includes('addComment'), 'permitted non-core tools stay in the injected catalog');
+    assert.ok(!catalog.includes('createGoal'), 'unassigned createGoal must not appear in the injected catalog');
+    assert.ok(!catalog.includes('createApproval'), 'unassigned createApproval must not appear in the injected catalog');
+
+    const loadTool = currentTools.load_tool as {
+      execute: (
+        input: { toolName: string },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ success: boolean }>;
+    };
+    const loaded = await loadTool.execute({ toolName: 'createGoal' }, { requestContext });
+    assert.equal(loaded.success, false);
+
+    const searchTool = currentTools.search_tools as {
+      execute: (
+        input: { query: string },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ results: Array<{ name: string }> }>;
+    };
+    const searched = await searchTool.execute({ query: 'createGoal approval' }, { requestContext });
+    assert.ok(!searched.results.some((result) => result.name === 'createGoal' || result.name === 'createApproval'));
   });
 
   it('a heartbeat can discover and use a non-core tool in the same wake', async () => {

@@ -160,4 +160,166 @@ describe('#392 on-demand tool schemas', () => {
     assert.ok(result.tools.getInboxTool);
     assert.ok(result.tools.search_tools);
   });
+
+  it('keeps chat widget tools callable at step 0', async () => {
+    let called = false;
+    const tools = {
+      getInboxTool: fakeTool('getInbox'),
+      listToolsTool: fakeTool('listTools'),
+      getToolDetailsTool: fakeTool('getToolDetails'),
+      addCommentTool: fakeTool('addComment'),
+    };
+    const prepared = prepareOnDemandTools(agentRecord(), tools, { chat: true });
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-chat-widget');
+    const stepTools = await runProcessors(
+      prepared.processors as never,
+      {
+        ...prepared.agentTools,
+        pickOne: fakeTool('pickOne', () => {
+          called = true;
+          return { picked: true };
+        }),
+        mastra_workspace_execute_command: fakeTool('mastra_workspace_execute_command'),
+      },
+      requestContext,
+    );
+    const widget = Object.values(stepTools).find((tool) => (tool as { id?: string }).id === 'pickOne') as
+      | { execute: (input: unknown, ctx: { requestContext: RequestContext }) => Promise<{ picked: boolean }> }
+      | undefined;
+    assert.ok(widget, 'chat widget tools must stay callable at step 0');
+    assert.equal(typeof widget.execute, 'function');
+    const result = await widget.execute({ value: 'a' }, { requestContext });
+    assert.equal(result.picked, true);
+    assert.equal(called, true);
+    assert.ok(
+      !Object.values(stepTools).some((tool) => (tool as { id?: string }).id === 'mastra_workspace_execute_command'),
+      'workspace tools stay on demand',
+    );
+  });
+
+  it('keeps heartbeat controller task tools callable at step 0', async () => {
+    const tools = {
+      getInboxTool: fakeTool('getInbox'),
+      listToolsTool: fakeTool('listTools'),
+      getToolDetailsTool: fakeTool('getToolDetails'),
+      addCommentTool: fakeTool('addComment'),
+    };
+    const prepared = prepareOnDemandTools(agentRecord(), tools);
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-heartbeat-task');
+    const requestTools = {
+      ...prepared.agentTools,
+      task_write: fakeTool('task_write'),
+      task_update: fakeTool('task_update'),
+      task_complete: fakeTool('task_complete'),
+      task_check: fakeTool('task_check'),
+      browser_goto: fakeTool('browser_goto'),
+    };
+    const stepTools = await runProcessors(prepared.processors as never, requestTools, requestContext);
+    for (const id of ['task_write', 'task_update', 'task_complete', 'task_check']) {
+      const tool = Object.values(stepTools).find((entry) => (entry as { id?: string }).id === id) as
+        | { execute?: unknown }
+        | undefined;
+      assert.ok(tool, `${id} must stay callable at step 0`);
+      assert.equal(typeof tool.execute, 'function');
+    }
+    assert.ok(
+      !Object.values(stepTools).some((tool) => (tool as { id?: string }).id === 'browser_goto'),
+      'browser tools stay on demand',
+    );
+  });
+
+  it('load_tool and search_tools cannot reveal a tool the agent is not permitted to use', async () => {
+    const tools = {
+      getInboxTool: fakeTool('getInbox'),
+      listToolsTool: fakeTool('listTools'),
+      getToolDetailsTool: fakeTool('getToolDetails'),
+      addCommentTool: fakeTool('addComment'),
+    };
+    const prepared = prepareOnDemandTools(agentRecord(), tools);
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-deny');
+    const systems: string[] = [];
+    let currentTools: Record<string, unknown> = {
+      ...prepared.agentTools,
+      createGoal: fakeTool('createGoal'),
+    };
+    for (const processor of prepared.processors as Array<{ processInputStep?: (args: never) => Promise<unknown> | unknown }>) {
+      if (!processor.processInputStep) continue;
+      const result = (await processor.processInputStep({
+        tools: currentTools,
+        messageList: { addSystem(text: string) { systems.push(text); } },
+        messages: [],
+        requestContext,
+        stepNumber: 0,
+      } as never)) as { tools?: Record<string, unknown> } | void;
+      if (result && typeof result === 'object' && result.tools) currentTools = result.tools;
+    }
+
+    const catalog = systems.join('\n');
+    assert.ok(catalog.includes('addComment'), 'permitted non-core tools stay in the injected catalog');
+    assert.ok(!catalog.includes('createGoal'), 'unassigned tools must not appear in the injected catalog');
+    assert.ok(
+      !Object.values(currentTools).some((tool) => (tool as { id?: string }).id === 'createGoal'),
+      'an unpermitted request tool must not stay callable at step 0',
+    );
+
+    const loadTool = currentTools.load_tool as {
+      execute: (
+        input: { toolName: string },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ success: boolean; message?: string }>;
+    };
+    const loaded = await loadTool.execute({ toolName: 'createGoal' }, { requestContext });
+    assert.equal(loaded.success, false, 'load_tool must refuse an unpermitted tool');
+
+    const searchTool = currentTools.search_tools as {
+      execute: (
+        input: { query: string },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ results: Array<{ name: string }> }>;
+    };
+    const searched = await searchTool.execute({ query: 'createGoal' }, { requestContext });
+    assert.ok(
+      !searched.results.some((result) => result.name === 'createGoal'),
+      'search_tools must not reveal an unpermitted tool',
+    );
+
+    const step1 = await runProcessors(prepared.processors as never, prepared.agentTools, requestContext);
+    assert.ok(
+      !Object.values(step1).some((tool) => (tool as { id?: string }).id === 'createGoal'),
+      'an unpermitted tool must not become callable after a refused load',
+    );
+  });
+
+  it('keeps tool order deterministic after load_tool', async () => {
+    const tools = {
+      updateIssueTool: fakeTool('updateIssue'),
+      getInboxTool: fakeTool('getInbox'),
+      listToolsTool: fakeTool('listTools'),
+      getToolDetailsTool: fakeTool('getToolDetails'),
+      createIssueTool: fakeTool('createIssue'),
+      addCommentTool: fakeTool('addComment'),
+    };
+    const prepared = prepareOnDemandTools(agentRecord(), tools);
+    const requestContext = new RequestContext();
+    requestContext.set('mastra__threadId', 'thread-392-order');
+    const step0 = await runProcessors(prepared.processors as never, prepared.agentTools, requestContext);
+    const loadTool = step0.load_tool as {
+      execute: (input: { toolName: string }, ctx: { requestContext: RequestContext }) => Promise<{ success: boolean }>;
+    };
+    const loaded = await loadTool.execute({ toolName: 'createIssue' }, { requestContext });
+    assert.equal(loaded.success, true);
+
+    const step1 = await runProcessors(prepared.processors as never, prepared.agentTools, requestContext);
+    const ids = Object.values(step1).map((tool, index) => {
+      const id = (tool as { id?: string }).id;
+      return id ?? Object.keys(step1)[index];
+    });
+    const sorted = [...ids].sort((a, b) => a.localeCompare(b));
+    assert.deepEqual(ids, sorted, 'step tools must stay sorted by id after load_tool');
+    const again = await runProcessors(prepared.processors as never, prepared.agentTools, requestContext);
+    assert.deepEqual(Object.keys(again), Object.keys(step1));
+  });
 });

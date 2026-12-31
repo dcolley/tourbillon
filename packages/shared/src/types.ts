@@ -133,6 +133,7 @@ export interface AgentRuntimeConfig {
   /**
    * Always-on tool ids whose schemas are sent on every heartbeat/chat step.
    * When omitted, the role default from ROLE_DEFAULT_CORE_TOOL_IDS is used.
+   * Values that are not an array of strings are ignored and the role default is used.
    * Other permitted tools stay callable after on-demand load.
    */
   coreTools?: string[];

@@ -111,6 +111,7 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
       'pnpm --filter web test:harness',
       // TB-363 (Test verdict MUST-3): the mastra notice suite runs in the same job.
       'pnpm --filter @tourbillon/mastra test:tb363',
+      'pnpm --filter @tourbillon/mastra test:on-demand',
     ]) {
       assert.ok(jobRuns.includes(cmd), `unit-tests job must run \`${cmd}\`, got: ${jobRuns.join(' | ')}`);
     }
@@ -137,6 +138,11 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
       scripts(join(repoRoot, 'packages', 'mastra'))['test:tb363'],
       'node scripts/run-tb363-tests.mjs',
       'mastra test:tb363 must be exactly the pinned runner invocation (TB-363 MUST-3)',
+    );
+    assert.equal(
+      scripts(join(repoRoot, 'packages', 'mastra'))['test:on-demand'],
+      'node scripts/run-on-demand-tests.mjs',
+      'mastra test:on-demand must be exactly the pinned runner invocation (#392)',
     );
   });
 
@@ -244,6 +250,19 @@ describe('S328-S4: CI runs the service-free shared + scheduler + harness unit te
       'mastra tb363 suite is exactly these files — add/remove deliberately, in both places',
     );
     assert.deepEqual(mastraRunner.listTb363TestFiles().sort(), [...mastraRunner.TB363_TEST_FILES].sort());
+    const onDemandRunner = (await import(
+      pathToFileURL(join(repoRoot, 'packages', 'mastra', 'scripts', 'run-on-demand-tests.mjs')).href
+    )) as { ON_DEMAND_TEST_FILES: string[]; listOnDemandTestFiles: () => string[] };
+    assert.deepEqual(
+      [...onDemandRunner.ON_DEMAND_TEST_FILES].sort(),
+      [
+        'src/chat-controller.test.ts',
+        'src/observability/map-span.test.ts',
+        'src/tool-search.test.ts',
+      ],
+      'mastra on-demand suite is exactly these files — add/remove deliberately, in both places',
+    );
+    assert.deepEqual(onDemandRunner.listOnDemandTestFiles().sort(), [...onDemandRunner.ON_DEMAND_TEST_FILES].sort());
     assert.deepEqual(mastraRunner.TB369_TN_CELLS, [
       'TN-TB369-DONE-RESULT-VISIBLE',
       'TN-TB369-WOKEN-LISTMYTASKS-SCOPE',

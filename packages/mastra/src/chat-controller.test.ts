@@ -215,6 +215,30 @@ describe('Chat ↔ Heartbeat Tool Parity', () => {
       }
       assert.ok(chatRegistered.length < chatToolIds.size, 'chat Agent registers the core subset, not every permitted schema');
     });
+
+    it('createChatAgentWithSkills wires chat core tools and on-demand processors', async () => {
+      const record = agentRecord({
+        name: 'Test Agent Wiring',
+        urlKey: 'test-agent-on-demand-wiring',
+        role: 'engineer',
+        assignedToolsets: ['comments'],
+      });
+      const chatAgent = await createChatAgentWithSkills(record, undefined, stubDeps());
+      const chatRegistered = await chatToolKeys(chatAgent);
+      assert.ok(chatRegistered.includes('listMyTasks'), 'chat: true keeps the private task-list tools in the core set');
+      assert.ok(chatRegistered.includes('listToolsTool'));
+      assert.ok(!chatRegistered.includes('addCommentTool'), 'non-core schemas stay off the chat Agent tool map');
+
+      const processors = await (
+        chatAgent as unknown as { listConfiguredInputProcessors: () => Promise<Array<{ id?: string }>> }
+      ).listConfiguredInputProcessors();
+      const ids = processors.map((processor) => processor.id);
+      assert.equal(ids[0], 'snapshot-always-visible-request-tools');
+      assert.equal(ids[1], 'tool-search');
+      assert.equal(ids[2], 'restore-core-tools');
+      assert.equal(ids[3], 'tool-schema-stats');
+      assert.ok(ids.includes('token-limiter'), 'on-demand processors are prepended ahead of the chat limiter');
+    });
   });
 
   describe('Meta-tools Always Available', () => {

@@ -48,4 +48,29 @@ describe('resolveCoreToolIds', () => {
       [...SHARED_HEARTBEAT_CORE_TOOL_IDS],
     );
   });
+
+  it('invalid runtimeConfig.coreTools falls back to the role default with a warning', () => {
+    const roleDefault = resolveCoreToolIds({ role: 'engineer' });
+    const invalid: unknown[] = [null, { getInbox: true }, 3, 'getInbox', ['getInbox', 1]];
+    for (const coreTools of invalid) {
+      const warnings: string[] = [];
+      const original = console.warn;
+      console.warn = (message?: unknown) => {
+        warnings.push(String(message));
+      };
+      try {
+        const ids = resolveCoreToolIds({
+          role: 'engineer',
+          runtimeConfig: { coreTools } as never,
+        });
+        assert.deepEqual(ids, roleDefault, `invalid coreTools ${JSON.stringify(coreTools)} must use the role default`);
+        assert.ok(
+          warnings.some((line) => line.includes('runtimeConfig.coreTools must be an array of strings')),
+          `invalid coreTools ${JSON.stringify(coreTools)} must warn`,
+        );
+      } finally {
+        console.warn = original;
+      }
+    }
+  });
 });
