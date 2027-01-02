@@ -90,6 +90,7 @@ test('S307-S2: TASK_PROGRESS_STATUSES is exactly the four publishable words; gua
 // TASK_PROGRESS_STAGES goes RED here on the excess key, adding one goes RED on the missing key.
 const stageCoverage: Record<TaskProgressStage, true> = {
   started: true,
+  retrying: true,
   done: true,
   needs_review: true,
   waiting_on_user: true,
@@ -97,13 +98,14 @@ const stageCoverage: Record<TaskProgressStage, true> = {
 };
 void stageCoverage;
 
-test('#339: TASK_PROGRESS_STAGES is exactly the five publishable stages; guard agrees with the tuple', () => {
+test('#339: TASK_PROGRESS_STAGES is exactly the publishable stages; guard agrees with the tuple', () => {
   // Hard-coded (NOT derived) so shrinking/growing the SHARED union goes RED here. #339 added
   // waiting_on_user (relay the stated ask) + failed (runner-failure park, #340 honesty);
   // "blocked" from the issue maps onto waiting_on_user (chat_tasks has no blocked status).
+  // #389 added retrying (the capped auto-retry re-claim — never a second `started`).
   assert.deepEqual(
     [...TASK_PROGRESS_STAGES].sort(),
-    ['done', 'failed', 'needs_review', 'started', 'waiting_on_user'],
+    ['done', 'failed', 'needs_review', 'retrying', 'started', 'waiting_on_user'],
   );
   for (const stage of TASK_PROGRESS_STAGES) {
     assert.equal(isTaskProgressStage(stage), true, `${stage} must be accepted`);

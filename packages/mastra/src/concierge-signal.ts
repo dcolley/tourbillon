@@ -349,6 +349,11 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       // own sentence — no "I will report back".
       contents = `Background task started: "${title}". Progress updates will follow.`;
       break;
+    case 'retrying':
+      // #389 AC1: the runner's capped auto-retry re-claim. Surfaced as its own line so the
+      // retry is visible, but NEVER worded as a start — one "Background task started" per task.
+      contents = `Background task "${title}" is retrying after an unsuccessful attempt. Progress updates will follow.`;
+      break;
     case 'done':
       // PTTP-4 (#369): detail is the task's final output (already redacted above) so the
       // woken turn can report what finished. Title-only when the run stored no result.
@@ -360,7 +365,11 @@ export function taskProgressSignalPayload(event: TaskProgressEventShape): TaskPr
       contents =
         event.status === 'skipped'
           ? `Background task "${title}" is blocked and needs a decision from the human.`
-          : `Background task "${title}" did not finish and needs another look.`;
+          : // #389 AC2: state the (redacted, clamped) reason the runner carried, not only
+            // "needs another look". No detail → the short line stays.
+            `Background task "${title}" did not finish and needs another look${
+              detail ? `: ${detail}` : ''
+            }.`;
       break;
     case 'waiting_on_user':
       // #339: the go-between wake — relay the STATED ask (#340 contract), never invent one.

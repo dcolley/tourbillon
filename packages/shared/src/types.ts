@@ -451,11 +451,14 @@ export function isTaskProgressStatus(value: unknown): value is TaskProgressStatu
  * #339 adds `waiting_on_user` (a genuine ask park — the concierge must relay the ask to the
  * human) and `failed` (a runner-failure park per #340 — report the failure, NEVER as a user
  * ask). "blocked" from the issue maps onto `waiting_on_user` (chat_tasks has no blocked status).
+ * #389 adds `retrying`: the runner's capped auto-retry re-claim emits this instead of a second
+ * `started`, so the chat shows exactly one "Background task started" per task.
  * Publisher (scheduler), signal payload (mastra) and the web parser all consume THIS declaration;
  * widen only publisher + parser together, in the same commit.
  */
 export const TASK_PROGRESS_STAGES = [
   'started',
+  'retrying',
   'done',
   'needs_review',
   'waiting_on_user',
