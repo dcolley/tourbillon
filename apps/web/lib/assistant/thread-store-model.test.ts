@@ -46,8 +46,14 @@ describe('CHAT-5 thread store: model choice', () => {
     assert.equal(await store.setAssistantThreadModelRow(scope, { providerId: 'p', modelId: 'm', reasoningLevel: 'low' }), true);
     assert.equal(executed.length, 1);
     const [{ sql, params }] = executed;
-    assert.match(sql, /^UPDATE "mastra_threads" SET metadata = jsonb_set\(COALESCE\(metadata, '\{\}'::jsonb\), \$1::text\[\], \$2::jsonb, true\)/);
-    assert.match(sql, /WHERE id = \$3 AND "resourceId" = \$4 AND metadata->>'agentId' = \$5 RETURNING id$/);
+    assert.match(
+      sql,
+      /^UPDATE "mastra_threads" SET metadata = jsonb_set\(COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\), \$1::text\[\], \$2::jsonb, true\)/,
+    );
+    assert.match(
+      sql,
+      /WHERE id = \$3 AND "resourceId" = \$4 AND COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\)->>'agentId' = \$5::text RETURNING id$/,
+    );
     assert.deepEqual(params, [
       '{assistantModel}',
       JSON.stringify({ providerId: 'p', modelId: 'm', reasoningLevel: 'low' }),
@@ -62,7 +68,10 @@ describe('CHAT-5 thread store: model choice', () => {
   it('clear: one UPDATE removing the key', async () => {
     assert.equal(await store.setAssistantThreadModelRow(scope, null), true);
     const [{ sql, params }] = executed;
-    assert.match(sql, /^UPDATE "mastra_threads" SET metadata = COALESCE\(metadata, '\{\}'::jsonb\) - \$1::text WHERE/);
+    assert.match(
+      sql,
+      /^UPDATE "mastra_threads" SET metadata = COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\) - \$1::text WHERE/,
+    );
     assert.deepEqual(params, ['assistantModel', 't1', 'company-c1:chat:free', 'a1']);
   });
 });

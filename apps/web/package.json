@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "bash -c 'set -a && source ../../.env && set +a && exec next dev -H 0.0.0.0 -p 3002'",
     "build": "bash -c 'set -a && source ../../.env && set +a && exec next build'",
-    "start": "bash -c 'set -a && source ../../.env && set +a && exec next start'",
+    "start": "bash -c 'set -a && source ../../.env && set +a && exec next start -H 0.0.0.0 -p 3002'",
     "lint": "eslint .",
     "type-check": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",

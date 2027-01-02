@@ -8,17 +8,24 @@ Local Mac development still uses the three-terminal flow in `DEVELOP.md` (`docke
 
 | Unit | Command | Role |
 |------|---------|------|
-| `tourbillon-web.service` | `pnpm dev` | Next.js UI + API on `:3002` |
+| `tourbillon-web.service` | `pnpm start` (`next start`, production) | Next.js UI + API on `:3002` |
 | `tourbillon-workers.service` | `pnpm workers:start` (no watch) | WakeRunner + Mastra schedules on `:3003` |
+
+Web is **not** `next dev`. Turbopack dev can boot with a partial App Router route table, which 404s nested API routes (`/api/agents/me/inbox-lite`, `/api/companies/:id/*`) until another restart. `next start` serves the complete production manifest from `pnpm build`.
 
 Postgres and Redis remain under Docker Compose (`docker compose up -d` in the repo root).
 
 ## Install / refresh (on the test server)
 
-After `git pull` on `tourbillon-test`:
+After `git pull` on `tourbillon-test`, **build before starting web** (the unit refuses to start without `apps/web/.next/BUILD_ID`):
 
 ```bash
 cd ~/tourbillon
+source "$HOME/.nvm/nvm.sh"
+pnpm install --frozen-lockfile
+set -a && source .env && set +a
+pnpm db:migrate
+pnpm build
 bash scripts/systemd/install-user-units.sh
 ```
 

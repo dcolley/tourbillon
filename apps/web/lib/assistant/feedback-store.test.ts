@@ -90,8 +90,14 @@ describe('OBS-2 feedback store', () => {
     assert.equal(await store.saveAssistantMessageFeedbackRow(scope, 'm1', 'u1', entry), true);
     assert.equal(executed.length, 1);
     const [{ sql, params }] = executed;
-    assert.match(sql, /^UPDATE "mastra_threads" SET metadata = jsonb_set\(COALESCE\(metadata, '\{\}'::jsonb\),/);
-    assert.match(sql, /WHERE id = \$\d+ AND "resourceId" = \$\d+ AND metadata->>'agentId' = \$\d+ RETURNING id$/);
+    assert.match(
+      sql,
+      /^UPDATE "mastra_threads" SET metadata = jsonb_set\(COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\),/,
+    );
+    assert.match(
+      sql,
+      /WHERE id = \$\d+ AND "resourceId" = \$\d+ AND COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\)->>'agentId' = \$\d+::text RETURNING id$/,
+    );
     assert.doesNotMatch(sql, /SELECT/);
     assert.ok(params.includes('{assistantFeedback}'));
     assert.ok(params.includes('m1'));

@@ -263,6 +263,7 @@ pnpm workers:dev
 | `pnpm db:generate` | Generate new migration SQL from schema changes |
 | `pnpm db:studio` | Drizzle Studio DB browser |
 | `pnpm build` | Production build |
+| `pnpm start` | Serve the production build on :3002 (`0.0.0.0`) |
 | `pnpm type-check` | TypeScript check across all packages |
 | `pnpm lint` | ESLint across all packages |
 

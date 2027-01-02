@@ -49,7 +49,10 @@ describe('UI-2 assistant thread store', () => {
     const [{ sql, params }] = executed;
     assert.match(sql, /^UPDATE "mastra_threads" SET title = \$1,/);
     assert.doesNotMatch(sql, /metadata =|SELECT/);
-    assert.match(sql, /WHERE id = \$2 AND "resourceId" = \$3 AND metadata->>'agentId' = \$4 RETURNING id$/);
+    assert.match(
+      sql,
+      /WHERE id = \$2 AND "resourceId" = \$3 AND COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\)->>'agentId' = \$4::text RETURNING id$/,
+    );
     assert.deepEqual(params, ['New title', 't1', 'company-c1:chat:free', 'a1']);
     nextRows = [];
     assert.equal(await store.renameAssistantThreadRow(scope, 'x'), false, 'no row matched → false');
@@ -59,9 +62,15 @@ describe('UI-2 assistant thread store', () => {
     assert.equal(await store.markAssistantThreadReadRow(scope, 'm9'), true);
     assert.equal(executed.length, 1);
     const [{ sql, params }] = executed;
-    assert.match(sql, /^UPDATE "mastra_threads" SET metadata = jsonb_set\(COALESCE\(metadata, '\{\}'::jsonb\), \$1::text\[\], to_jsonb\(\$2::text\), true\)/);
+    assert.match(
+      sql,
+      /^UPDATE "mastra_threads" SET metadata = jsonb_set\(COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\), \$1::text\[\], to_jsonb\(\$2::text\), true\)/,
+    );
     assert.doesNotMatch(sql, /title =/);
-    assert.match(sql, /WHERE id = \$3 AND "resourceId" = \$4 AND metadata->>'agentId' = \$5/);
+    assert.match(
+      sql,
+      /WHERE id = \$3 AND "resourceId" = \$4 AND COALESCE\(NULLIF\(metadata, ''\)::jsonb, '\{\}'::jsonb\)->>'agentId' = \$5::text/,
+    );
     assert.deepEqual(params, ['{assistantReadMessageId}', 'm9', 't1', 'company-c1:chat:free', 'a1']);
   });
 
