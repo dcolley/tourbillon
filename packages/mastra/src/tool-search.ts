@@ -14,15 +14,38 @@ export const ALWAYS_VISIBLE_REQUEST_TOOLS_KEY = 'tourbillon.alwaysVisibleRequest
 export const RESOLVED_REQUEST_TOOL_IDS_KEY = 'tourbillon.resolvedRequestToolIds';
 
 /**
- * AgentController built-ins that stay enabled on heartbeat controllers.
- * Chat disables these; widgets are request-scoped instead.
+ * Mastra AgentController built-in tool ids (`BuiltinToolId` in @mastra/core 1.81.0).
+ * Heartbeat leaves a subset enabled; chat disables the task_* tools as well.
  */
-export const CONTROLLER_BUILTIN_CORE_TOOL_IDS = [
+export const MASTRA_CONTROLLER_BUILTIN_TOOL_IDS = [
+  'ask_user',
+  'submit_plan',
   'task_write',
   'task_update',
   'task_complete',
   'task_check',
+  'subagent',
 ] as const;
+
+/** Built-ins the heartbeat controller turns off. Remaining ids stay enabled. */
+export const HEARTBEAT_CONTROLLER_DISABLED_BUILTIN_TOOLS = [
+  'ask_user',
+  'submit_plan',
+  'subagent',
+] as const;
+
+/** Enabled heartbeat controller built-ins: Mastra's catalog minus the disabled set. */
+export function heartbeatControllerAlwaysVisibleBuiltinIds(): string[] {
+  const disabled = new Set<string>(HEARTBEAT_CONTROLLER_DISABLED_BUILTIN_TOOLS);
+  return MASTRA_CONTROLLER_BUILTIN_TOOL_IDS.filter((id) => !disabled.has(id));
+}
+
+/**
+ * AgentController built-ins that stay enabled on heartbeat controllers.
+ * Derived from Mastra's catalog and the heartbeat disable list.
+ * Chat disables these; widgets are request-scoped instead.
+ */
+export const CONTROLLER_BUILTIN_CORE_TOOL_IDS = heartbeatControllerAlwaysVisibleBuiltinIds();
 
 const META_TOOL_IDS = new Set(['search_tools', 'load_tool']);
 const CONTROLLER_BUILTIN_CORE_TOOL_ID_SET = new Set<string>(CONTROLLER_BUILTIN_CORE_TOOL_IDS);
