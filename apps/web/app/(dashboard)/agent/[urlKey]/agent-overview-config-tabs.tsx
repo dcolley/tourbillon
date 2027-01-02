@@ -4,10 +4,11 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { ReactNode } from 'react';
 
-type ConfigTab = 'profile' | 'model' | 'runtime' | 'heartbeats' | 'capabilities' | 'secrets' | 'budget' | 'routines' | 'danger' | 'om';
+type ConfigTab = 'profile' | 'connection' | 'model' | 'runtime' | 'heartbeats' | 'capabilities' | 'secrets' | 'budget' | 'routines' | 'danger' | 'om';
 
 export function AgentOverviewConfigTabs({
   profile,
+  connection,
   model,
   runtime,
   heartbeats,
@@ -21,22 +22,41 @@ export function AgentOverviewConfigTabs({
   om,
 }: {
   profile: ReactNode;
-  model: ReactNode;
-  runtime: ReactNode;
+  /** #281 — external harness connection tab; null for native agents. */
+  connection: ReactNode | null;
+  /** null hides the tab (external harness agents have no in-product model). */
+  model: ReactNode | null;
+  runtime: ReactNode | null;
   heartbeats: ReactNode;
-  capabilities: ReactNode;
+  capabilities: ReactNode | null;
   secrets: ReactNode;
-  budget: ReactNode;
+  budget: ReactNode | null;
   routines: ReactNode | null;
   danger: ReactNode;
   recentHeartbeats: ReactNode;
   clone: ReactNode;
-  om: ReactNode;
+  om: ReactNode | null;
 }) {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const currentConfig = (searchParams.get('config') as ConfigTab) || 'profile';
+  const requestedConfig = (searchParams.get('config') as ConfigTab) || 'profile';
   const currentView = searchParams.get('view') || 'overview';
+
+  // A null section means its tab is hidden; deep links to it fall back to Profile.
+  const visible: Record<ConfigTab, boolean> = {
+    profile: true,
+    connection: connection !== null,
+    model: model !== null,
+    runtime: runtime !== null,
+    heartbeats: true,
+    capabilities: capabilities !== null,
+    secrets: true,
+    budget: budget !== null,
+    routines: routines !== null,
+    danger: true,
+    om: om !== null,
+  };
+  const currentConfig: ConfigTab = visible[requestedConfig] ? requestedConfig : 'profile';
 
   const handleConfigChange = (value: string) => {
     const params = new URLSearchParams(searchParams);
@@ -50,41 +70,57 @@ export function AgentOverviewConfigTabs({
       <Tabs value={currentConfig} onValueChange={handleConfigChange} className="w-full">
         <TabsList>
           <TabsTrigger value="profile">Profile</TabsTrigger>
-          <TabsTrigger value="model">Model</TabsTrigger>
-          <TabsTrigger value="runtime">Runtime</TabsTrigger>
+          {connection && <TabsTrigger value="connection">Connection</TabsTrigger>}
+          {model && <TabsTrigger value="model">Model</TabsTrigger>}
+          {runtime && <TabsTrigger value="runtime">Runtime</TabsTrigger>}
           <TabsTrigger value="heartbeats">Heartbeats</TabsTrigger>
-          <TabsTrigger value="capabilities">Capabilities</TabsTrigger>
+          {capabilities && <TabsTrigger value="capabilities">Capabilities</TabsTrigger>}
           <TabsTrigger value="secrets">Secrets</TabsTrigger>
-          <TabsTrigger value="budget">Budget</TabsTrigger>
-          <TabsTrigger value="om">Observational Memory</TabsTrigger>
+          {budget && <TabsTrigger value="budget">Budget</TabsTrigger>}
+          {om && <TabsTrigger value="om">Observational Memory</TabsTrigger>}
           {routines && <TabsTrigger value="routines">Routines</TabsTrigger>}
           <TabsTrigger value="danger">Danger</TabsTrigger>
         </TabsList>
         <TabsContent value="profile" className="mt-6 space-y-6">
           {profile}
         </TabsContent>
-        <TabsContent value="model" className="mt-6 space-y-6">
-          {model}
-        </TabsContent>
-        <TabsContent value="runtime" className="mt-6 space-y-6">
-          {runtime}
-        </TabsContent>
+        {connection && (
+          <TabsContent value="connection" className="mt-6 space-y-6">
+            {connection}
+          </TabsContent>
+        )}
+        {model && (
+          <TabsContent value="model" className="mt-6 space-y-6">
+            {model}
+          </TabsContent>
+        )}
+        {runtime && (
+          <TabsContent value="runtime" className="mt-6 space-y-6">
+            {runtime}
+          </TabsContent>
+        )}
         <TabsContent value="heartbeats" className="mt-6 space-y-6">
           {heartbeats}
           {recentHeartbeats}
         </TabsContent>
-        <TabsContent value="capabilities" className="mt-6 space-y-6">
-          {capabilities}
-        </TabsContent>
+        {capabilities && (
+          <TabsContent value="capabilities" className="mt-6 space-y-6">
+            {capabilities}
+          </TabsContent>
+        )}
         <TabsContent value="secrets" className="mt-6 space-y-6">
           {secrets}
         </TabsContent>
-        <TabsContent value="budget" className="mt-6 space-y-6">
-          {budget}
-        </TabsContent>
-        <TabsContent value="om" className="mt-6 space-y-6">
-          {om}
-        </TabsContent>
+        {budget && (
+          <TabsContent value="budget" className="mt-6 space-y-6">
+            {budget}
+          </TabsContent>
+        )}
+        {om && (
+          <TabsContent value="om" className="mt-6 space-y-6">
+            {om}
+          </TabsContent>
+        )}
         {routines && (
           <TabsContent value="routines" className="mt-6 space-y-6">
             {routines}

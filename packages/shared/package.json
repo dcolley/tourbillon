@@ -51,6 +51,8 @@
     "./hermes-harness": "./src/hermes-harness.ts",
     "./opencode-harness": "./src/opencode-harness.ts",
     "./harness-chat": "./src/harness-chat.ts",
+    "./harness-agent": "./src/harness-agent.ts",
+    "./harness-connect-test": "./src/harness-connect-test.ts",
     "./agent-avatar": "./src/agent-avatar.ts",
     "./widgets": "./src/widgets.ts",
     "./hitl": "./src/hitl.ts",

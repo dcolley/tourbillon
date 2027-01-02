@@ -98,7 +98,9 @@ Status: 1-4 are shipped for Hermes with #316 (see Implemented below); 5 (chat) s
   agent keeps `adapterType = 'harness_local'` and adds `adapterConfig.harness = "hermes"` with
   `mode: 'local' | 'remote'` (+ `command` / loopback `localBaseUrl`, or `harnessBaseUrl` +
   `apiToken`, optional `callbackBaseUrl`, `skillInstall`). Schema + validation:
-  `packages/shared/src/hermes-harness.ts`. Configure via the row's jsonb until a settings-UI pack lands.
+  `packages/shared/src/hermes-harness.ts`. Configure via the settings UI (see Implemented
+  (settings UI pack) below) or, for the fields the UI does not expose (`skillInstall`, `chat`),
+  the row's jsonb.
 - **Heartbeat:** `packages/scheduler/src/adapters/hermes-adapter.ts` (routed from
   `wake-runner.ts`). Local CLI bind spawns `command` with the envelope on stdin +
   `TOURBILLON_WAKE_JSON` / `TOURBILLON_CALLBACK_URL` / `TOURBILLON_SESSION_TOKEN`; HTTP bind POSTs
@@ -180,3 +182,61 @@ Status: 1-4 are shipped for Hermes with #316 (see Implemented below); 5 (chat) s
 - **Open (proposal):** a Board ⇄ harness live chat bridge (in-product chat UI relaying to the
   harness `message/stream`) would need a chat-scoped session token for tool callbacks — not in
   this pack.
+
+## Implemented (settings UI pack, #281 third pack)
+
+The connection-first create/edit UI. Still no migration and no new `adapterType`: an external
+agent is `adapterType = 'harness_local'` whose `adapterConfig` validates as a Hermes or OpenCode
+bind. The kind discriminator is `externalHarnessKindFromAgentFields`
+(`packages/shared/src/harness-agent.ts`) — a row is *external* only when the bind parses fully;
+a malformed bind is treated as native by the UI while the wake path keeps failing that run
+closed, exactly as before.
+
+- **Hire form:** the runtime radio is three-way (Agent / Mastra harness / External harness).
+  External exposes harness kind, mode, transport (`command` / loopback `localBaseUrl`, or
+  `harnessBaseUrl` + `apiToken`), and an optional `callbackBaseUrl` override — all validated
+  server-side by the shipped bind schemas (`createAgent` → `buildHarnessBindForCreate`).
+  External agents are created with `providerId`/`modelId` null, no instruction bundles, no
+  skills, no code-execution toolset; identity, role toolsets (minus code-execution), heartbeat
+  policy, routines, and mail are kept. Shared client component:
+  `apps/web/app/(dashboard)/agent/harness-connection-fields.tsx`.
+- **Detail page:** kind-aware tabs. Model, Runtime, Capabilities, Budget, and Observational
+  Memory are hidden for external agents (the "Agent type" card reads
+  `External harness — Hermes|OpenCode`); Profile, Connection, Heartbeats, Secrets, Routines,
+  and Danger remain. The Connection tab shows a summary (mode, redacted transport, callback
+  origin, token *status* only — never the value) plus the edit form. `apiToken` is
+  password-type: blank keeps the stored token; switching to local mode drops it; clones with
+  copy-credentials off strip it (same policy as the runtimeConfig secrets).
+- **Server guards (the real boundary):** model, model settings, capabilities,
+  runtime/code-execution, instructions, budget, and observational-memory updaters in
+  `apps/web/lib/agents.ts` reject external rows via `assertNotExternalHarness` — this also
+  closes the `updateAgentCodeExecution` footgun that rewrote `adapterConfig` and wiped a bind.
+  `updateAgentHarnessConnection` is the only sanctioned writer of an external bind.
+- **Connection test:** advisory probes from the hire form and the Connection tab
+  (`apps/web/lib/harness/connection-test.ts`, classification in
+  `packages/shared/src/harness-connect-test.ts`, server action
+  `apps/web/lib/harness/connection-action.ts`, board-session gated). Hermes: GET
+  `/.well-known/agent.json` + a benign JSONRPC `tasks/get`; OpenCode: GET `/skill`; command
+  binds: `command -v` existence check only — the operator's command is never spawned, A2A
+  `message/send` is never sent, and the token value never appears in probe results. The
+  callback leg is checked by hitting our own `/api/harness/callback/tools` expecting 401
+  (reachable + gated). http(s) only, no credentials in URLs, ~5s per-probe timeout, ~64KB
+  response cap. Results are advisory, never a save gate.
+- **Decisions on the open questions:** tools are the fixed role-default set (no allow-list UI
+  in this cut); budgets are out of scope (tab hidden, no soft wake-pause cap); prompt/persona
+  or sub-agent selectors are deferred — neither measured adapter documents a system layer
+  (OpenCode's message body is `{parts, model}` with `additionalProperties: false`); the
+  generic HTTP harness adapter stays deferred; auth stays loopback-default with remote as
+  explicit opt-in, and secrets are reference-only in the UI.
+- **Out of UI scope (row jsonb only):** `skillInstall` overrides and the `chat` capability
+  advertisement.
+- **Tests:** `packages/shared/src/harness-agent.test.ts`,
+  `packages/shared/src/harness-connect-test.test.ts`,
+  `apps/web/lib/agents-harness-create.test.ts`,
+  `apps/web/lib/agents-harness-connection.test.ts` (update + guards + clone credentials),
+  `apps/web/lib/harness/connection-test.test.ts`,
+  `apps/web/lib/harness/connection-action.test.ts`,
+  `apps/web/app/(dashboard)/agent/new/hire-agent-harness.wiring.test.ts`. Wake routing was
+  already pinned by `packages/scheduler/src/wake-runner-{hermes,opencode}.test.ts` (bind
+  present → external dispatch; malformed bind → terminal failure, never a silent in-product
+  fallback) and needed no changes.
