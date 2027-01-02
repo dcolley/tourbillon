@@ -35,13 +35,17 @@ describe('UI-2b assistant sidebar API client', () => {
     ]);
     assert.deepEqual(await api.listAgents(), { companyId: 'c1', agents: [] });
     assert.equal((await api.listThreads('alice')).initialThreadId, 't1');
-    await api.listThreads('al ice', { q: 'plan b', limit: 5 });
+    await api.listThreads('al ice', { q: 'plan b', limit: 5, cursor: '{"pinned":false}', open: 't 2' });
     assert.deepEqual(await api.createThread('alice'), thread);
     assert.equal((await api.updateThread('alice', 't/1', { title: 'New' })).title, 'New');
     assert.deepEqual(calls, [
       { url: '/api/assistant/agents', method: 'GET', body: undefined },
       { url: '/api/assistant/agents/alice/threads', method: 'GET', body: undefined },
-      { url: '/api/assistant/agents/al%20ice/threads?q=plan+b&limit=5', method: 'GET', body: undefined },
+      {
+        url: '/api/assistant/agents/al%20ice/threads?q=plan+b&limit=5&cursor=%7B%22pinned%22%3Afalse%7D&open=t+2',
+        method: 'GET',
+        body: undefined,
+      },
       { url: '/api/assistant/agents/alice/threads', method: 'POST', body: {} },
       { url: '/api/assistant/agents/alice/threads/t%2F1', method: 'PATCH', body: { title: 'New' } },
     ]);

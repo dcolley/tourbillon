@@ -9,8 +9,9 @@
  * Clear chat starts a fresh conversation: it creates a new Mastra thread for the agent through the
  * assistant thread API (POST …/threads), which pins it as the active thread (Slice B) and moves the
  * agent's idle AgentController session onto it, so Observational Memory (thread-scoped) continues on
- * the new conversation. Activity on an earlier thread never brings it back. Earlier threads are kept
- * in storage but no longer listed or reachable in the assistant view (it has no thread lists).
+ * the new conversation. Activity on an earlier thread never brings it back as the active thread.
+ * Earlier threads stay in the sidebar list (lib/assistant/sidebar/list.ts) and open at
+ * `/assistant/<url key>/<threadId>`.
  * The resource id stays the company's free-chat resource.
  */
 import { assistantAgentPath } from './sidebar';

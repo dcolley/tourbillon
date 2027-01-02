@@ -25,9 +25,14 @@ import {
   checkAssistantThreadTitle,
   filterThreadsByTitle,
   isThreadUnread,
-  sortAssistantThreads,
   type AssistantThread,
 } from './sidebar';
+import {
+  ASSISTANT_THREAD_PAGE_SIZE,
+  sliceThreadListPage,
+  type ThreadListCursor,
+  type ThreadListRank,
+} from './sidebar/list';
 import { initialTranscriptWindow, sliceTranscriptPage, type TranscriptPageQuery } from './transcript-page';
 
 /**
@@ -40,7 +45,10 @@ import { initialTranscriptWindow, sliceTranscriptPage, type TranscriptPageQuery 
  * are not tagged to the agent, so the list never includes untagged threads.
  */
 export const ASSISTANT_SESSION_SCOPE = 'assistant';
-/** Upper bound on threads examined per listing (newest by update time). Pinned threads are loaded separately. */
+/**
+ * Optional cap on rows examined (newest by update time). The sidebar list does not use it: pages
+ * walk every in-scope thread. Pinned threads outside an explicit cap are still loaded by id.
+ */
 export const ASSISTANT_THREAD_SCAN_LIMIT = 200;
 export const ASSISTANT_THREAD_DEFAULT_LIMIT = ASSISTANT_THREAD_LIST_LIMIT;
 /** Tags written on every thread the assistant API creates (plus `agentId`); `contextType: 'free'` keeps it in the chat pane's free-chat list. */
@@ -149,7 +157,82 @@ export async function toAssistantThread(
     }),
     lastActivityAt: lastAt ?? iso(thread.createdAt),
     createdAt: iso(thread.createdAt),
+    // List order key. One last message (limit 1) is read above; the transcript is not.
+    updatedAt: iso(thread.updatedAt ?? thread.createdAt),
   };
+}
+
+export interface AssistantThreadListPage {
+  threads: AssistantThread[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  /** The requested open thread when it is not already in `threads`. Null when it is in the page or out of scope. */
+  openThread: AssistantThread | null;
+}
+
+const rowActivityMs = (thread: { updatedAt?: unknown; createdAt?: unknown }) => time(thread.updatedAt ?? thread.createdAt);
+
+function rowRank(thread: StoredThread, pinned: boolean): ThreadListRank {
+  return { id: thread.id, pinned, activityMs: rowActivityMs(thread) };
+}
+
+/**
+ * One page of the agent's threads in this company's free-chat resource (newest first, pinned
+ * ahead of unpinned). `cursor` is the previous page's last row; the next page starts strictly
+ * after it. Only the page (and the open thread, when it is outside the page) reads a last
+ * message — one message, not the transcript. An explicit `scanLimit` keeps the older "newest N
+ * plus pins" cap for callers that pass it; the sidebar list does not.
+ */
+export async function listAssistantThreadPage(
+  session: TourbillonChatSession,
+  agent: AgentLike,
+  opts: {
+    viewerKey: string;
+    query?: string | null;
+    limit?: number;
+    scanLimit?: number;
+    cursor?: ThreadListCursor | null;
+    openThreadId?: string | null;
+  },
+): Promise<AssistantThreadListPage> {
+  const pinnedIds = await listPinnedAssistantThreadIds(pinScope(agent, opts.viewerKey));
+  const pinnedSet = new Set(pinnedIds);
+
+  const inScope = (await session.thread.list()).filter((t) => isAssistantThreadInScope(t, agent));
+  let pool: StoredThread[];
+  if (opts.scanLimit && opts.scanLimit > 0) {
+    const scanned = [...inScope]
+      .sort((a, b) => rowActivityMs(b) - rowActivityMs(a) || a.id.localeCompare(b.id))
+      .slice(0, opts.scanLimit);
+    const seen = new Set(scanned.map((t) => t.id));
+    // Pinned threads are loaded by id, so they never fall out of an explicit newest-N scan.
+    const pinned = (
+      await Promise.all(pinnedIds.filter((id) => !seen.has(id)).map((threadId) => session.thread.getById({ threadId })))
+    ).filter((t): t is StoredThread => !!t && isAssistantThreadInScope(t, agent));
+    pool = [...scanned, ...pinned];
+  } else {
+    pool = inScope;
+  }
+
+  const matching = filterThreadsByTitle(pool.map((t) => ({ t, title: t.title ?? '' })), opts.query).map((x) => x.t);
+  const limit = opts.limit && opts.limit > 0 ? opts.limit : ASSISTANT_THREAD_PAGE_SIZE;
+  const sliced = sliceThreadListPage(matching, {
+    limit,
+    cursor: opts.cursor ?? null,
+    rank: (thread) => rowRank(thread, pinnedSet.has(thread.id)),
+  });
+  const threads = await Promise.all(sliced.page.map((thread) => toAssistantThread(session, thread, pinnedSet.has(thread.id))));
+
+  const wanted = opts.openThreadId ?? null;
+  let openThread: AssistantThread | null = null;
+  if (wanted && !threads.some((thread) => thread.id === wanted)) {
+    const stored = await session.thread.getById({ threadId: wanted });
+    if (stored && isAssistantThreadInScope(stored, agent)) {
+      openThread = await toAssistantThread(session, stored, pinnedSet.has(stored.id));
+    }
+  }
+
+  return { threads, hasMore: sliced.hasMore, nextCursor: sliced.nextCursor, openThread };
 }
 
 export async function listAssistantThreads(
@@ -157,25 +240,8 @@ export async function listAssistantThreads(
   agent: AgentLike,
   opts: { viewerKey: string; query?: string | null; limit?: number; scanLimit?: number },
 ): Promise<AssistantThread[]> {
-  const scanLimit = opts.scanLimit ?? ASSISTANT_THREAD_SCAN_LIMIT;
-  const pinnedIds = await listPinnedAssistantThreadIds(pinScope(agent, opts.viewerKey));
-  const pinnedSet = new Set(pinnedIds);
-
-  const scanned = (await session.thread.list())
-    .filter((t) => isAssistantThreadInScope(t, agent))
-    .sort((a, b) => time(b.updatedAt ?? b.createdAt) - time(a.updatedAt ?? a.createdAt))
-    .slice(0, scanLimit);
-  // Pinned threads are loaded by id, so they never fall out of the newest-N scan.
-  const seen = new Set(scanned.map((t) => t.id));
-  const pinned = (
-    await Promise.all(pinnedIds.filter((id) => !seen.has(id)).map((threadId) => session.thread.getById({ threadId })))
-  ).filter((t): t is StoredThread => !!t && isAssistantThreadInScope(t, agent));
-
-  const candidates = [...pinned, ...scanned];
-  const matching = filterThreadsByTitle(candidates.map((t) => ({ t, title: t.title ?? '' })), opts.query).map((x) => x.t);
-  const mapped = await Promise.all(matching.map((t) => toAssistantThread(session, t, pinnedSet.has(t.id))));
-  const limit = opts.limit && opts.limit > 0 ? opts.limit : ASSISTANT_THREAD_DEFAULT_LIMIT;
-  return sortAssistantThreads(mapped).slice(0, limit);
+  const page = await listAssistantThreadPage(session, agent, opts);
+  return page.threads;
 }
 
 /** The thread, if it is in this company's assistant resource and tagged to the agent; else 404. */

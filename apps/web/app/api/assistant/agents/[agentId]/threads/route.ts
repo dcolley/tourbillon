@@ -10,6 +10,7 @@ import {
 } from '@/lib/assistant/threads';
 import { activateAssistantThread, assistantOmSummary } from '@/lib/assistant/active-thread';
 import { loadAgentThreadsPayload, parseAssistantThreadsLimit } from '@/lib/assistant/agent-threads-payload';
+import { parseThreadListCursorParam } from '@/lib/assistant/sidebar/list';
 import { assistantViewerKey } from '@/lib/assistant/viewer';
 import { takeThreadCreateSlot } from '@/lib/assistant/create-limit';
 
@@ -21,8 +22,11 @@ type Ctx = { params: Promise<{ agentId: string }> };
 
 /**
  * UI-2: the agent's threads for the assistant sidebar (active company only).
- * `?q=` filters by title, `?limit=` caps the list (default 50). Pinned first, then latest activity.
- * `initialThreadId` is the thread to open when the agent is selected (null = start a new one).
+ * `?q=` filters by title, `?limit=` is the page size (default 50), `?cursor=` is the previous page's
+ * `nextCursor` (newest first; pinned threads stay ahead of unpinned). `hasMore` / `nextCursor`
+ * continue the list. `?open=` keeps that thread in `openThread` when it is outside the page.
+ * `initialThreadId` is the thread to open when the agent is selected (null = start a new one),
+ * on the first page only.
  * ASYNC-0 (Slice B): that is the agent's pinned active thread (lib/assistant/active-thread.ts), never
  * "latest by activity", so a thread from before Clear chat cannot come back. `observationalMemory`
  * is the agent's OM mode for the chat ⋯ menu.
@@ -35,8 +39,20 @@ export async function GET(req: NextRequest, { params }: Ctx) {
     const agent = await resolveChatAgent(agentId);
     const limit = parseAssistantThreadsLimit(req.nextUrl.searchParams.get('limit'));
     const query = req.nextUrl.searchParams.get('q');
+    const cursor = parseThreadListCursorParam(req.nextUrl.searchParams.get('cursor'));
+    if (!cursor.ok) return NextResponse.json({ error: 'Invalid cursor' }, { status: 400 });
+    const open = req.nextUrl.searchParams.get('open')?.trim() || null;
     // S306-S4: same per-agent payload as the batch list (GET /api/assistant/threads?agentIds=…).
-    return NextResponse.json(await loadAgentThreadsPayload(agent, { query, limit, viewerKey: await assistantViewerKey() }));
+    // The batch is always the first page; load-more uses this route's cursor.
+    return NextResponse.json(
+      await loadAgentThreadsPayload(agent, {
+        query,
+        limit,
+        cursor: cursor.cursor,
+        openThreadId: open,
+        viewerKey: await assistantViewerKey(),
+      }),
+    );
   } catch (err) {
     return assistantErrorResponse(err);
   }

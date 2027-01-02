@@ -4,9 +4,9 @@
  * UI-2b: assistant sidebar — the active company's agents by section (My agents, Teams by role) with
  * their status. Links go to `/assistant/<agent-url-key>` (lib/assistant/route.ts).
  *
- * ASYNC-0 (Slice A): one conversation per agent, so the sidebar is the agents rail only: no thread
- * trees, no New chat / rename / pin, no Pinned or Recent threads, and no thread search. Selecting an
- * agent opens its chat (its current conversation).
+ * ASYNC-0: the rail is agents (no New chat / rename / pin). The current agent's threads are the
+ * sidebar list module (`./sidebar/list`): a paged list, newest first, with Show more. Selecting an
+ * agent opens its current conversation; a thread in that list opens that thread.
  *
  * Collapsible rail: shown from the `sm` breakpoint up (iPad portrait and desktop), either as the full
  * list or as an icon rail (agent initials only). The choice is kept in localStorage
@@ -29,6 +29,7 @@ import { AgentAvatar } from './agent-avatar';
 import { selectionProblem, sidebarSections, type AssistantSidebarState } from '@/lib/assistant/sidebar-store';
 import { useAssistantSidebar } from './use-assistant-sidebar';
 import { assistantChatHref } from '@/lib/assistant/sidebar-api';
+import { AssistantSidebarThreadList } from './sidebar/list';
 
 export interface AssistantSidebarViewProps {
   state: AssistantSidebarState;
@@ -40,6 +41,8 @@ export interface AssistantSidebarViewProps {
   collapsed?: boolean;
   /** Switches between the icon rail and the full list; no toggle without it. */
   onToggleCollapsed?: () => void;
+  /** Thread list for the current agent (the sidebar list module). Omitted on the icon rail. */
+  threadList?: React.ReactNode;
 }
 
 /** A plain left click is handled in the app; modified clicks keep the browser's link behaviour. */
@@ -151,6 +154,7 @@ function AgentRow({ agent, props }: { agent: AssistantAgent; props: AssistantSid
         )}
         <AgentStatus agent={agent} />
       </div>
+      {current && props.threadList ? props.threadList : null}
     </li>
   );
 }
@@ -336,18 +340,15 @@ export function AssistantSidebarView(props: AssistantSidebarViewProps) {
 }
 
 /** The agent in the URL (`/assistant/<agent-url-key>`). */
-function useCurrentAgentKey(): string | null {
-  return parseAssistantPath(usePathname()).agent;
-}
-
 export function AssistantSidebar() {
-  // ASYNC-0: agents only (no thread trees). AGENT-AVATAR-UI: thread lists are loaded again — the
-  // row's blue unread dot reads the agent's thread unread flags from the store (per-agent lists,
-  // concurrency-limited by the store). No thread UI comes back with them.
+  // AGENT-AVATAR-UI: the store still loads each agent's first page — the row's blue unread dot
+  // reads those flags. The visible list (Show more, search) is AssistantSidebarThreadList.
   const { store, state } = useAssistantSidebar({ threadLists: true });
   const router = useRouter();
-  const currentAgentKey = useCurrentAgentKey();
+  const path = parseAssistantPath(usePathname());
+  const currentAgentKey = path.agent;
   const collapsed = useSidebarCollapsed();
+  const current = state.agents.find((agent) => agent.urlKey === currentAgentKey || agent.id === currentAgentKey);
   return (
     <AssistantSidebarView
       state={state}
@@ -360,6 +361,11 @@ export function AssistantSidebar() {
       onDismissNotice={() => store.dismissNotice()}
       collapsed={collapsed}
       onToggleCollapsed={() => writeSidebarCollapsed(!collapsed)}
+      threadList={
+        !collapsed && current ? (
+          <AssistantSidebarThreadList key={current.id} agentKey={current.urlKey} openThreadId={path.thread} />
+        ) : null
+      }
     />
   );
 }

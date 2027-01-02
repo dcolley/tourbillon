@@ -29,9 +29,10 @@ type AgentThreadsPayload = Awaited<ReturnType<typeof loadAgentThreadsPayload>>;
  * reveals nothing the per-agent 404 would not). Any other per-agent failure lands in `errors`
  * (500 text is never returned) without failing the other agents.
  *
- * Response: `{ agents: [{ agentKey, agentId, threads, initialThreadId, observationalMemory }],
- *   missing: string[], errors: [{ agentKey, status, error }] }` — `agents` in request order,
- *   one entry per distinct resolved agent.
+ * Response: `{ agents: [{ agentKey, agentId, threads, hasMore, nextCursor, openThread,
+ *   initialThreadId, observationalMemory }], missing: string[], errors: [{ agentKey, status, error }] }`
+ * — `agents` in request order, one entry per distinct resolved agent. This route is the first page
+ * only (`hasMore` says when the per-agent route's `cursor` continues).
  */
 export async function GET(req: NextRequest) {
   try {
