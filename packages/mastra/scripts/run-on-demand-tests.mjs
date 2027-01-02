@@ -19,6 +19,7 @@ export const ON_DEMAND_TEST_FILES = [
   'src/chat-controller.test.ts',
   'src/observability/map-span.test.ts',
   'src/heartbeat-on-demand-wiring.test.ts',
+  'src/heartbeat-controller-task-tools-400.test.ts',
 ];
 
 export function listOnDemandTestFiles() {
@@ -26,9 +27,9 @@ export function listOnDemandTestFiles() {
   if (missing.length > 0) {
     throw new Error(`mastra test:on-demand: ON_DEMAND_TEST_FILES entries missing on disk: ${missing.join(', ')}`);
   }
-  if (ON_DEMAND_TEST_FILES.length < 4) {
+  if (ON_DEMAND_TEST_FILES.length < 5) {
     throw new Error(
-      `mastra test:on-demand: expected at least 4 files, got ${ON_DEMAND_TEST_FILES.length} — list shrunken?`,
+      `mastra test:on-demand: expected at least 5 files, got ${ON_DEMAND_TEST_FILES.length} — list shrunken?`,
     );
   }
   return [...ON_DEMAND_TEST_FILES];

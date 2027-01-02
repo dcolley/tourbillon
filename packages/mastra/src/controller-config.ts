@@ -33,7 +33,7 @@ import {
 import { buildChatWorkspace, buildCodeExecutionWorkspace } from './execution-workspace';
 import { agentNeedsMcpTools } from '@tourbillon/shared/mcp-registry';
 import { buildHeartbeatInputProcessors } from './heartbeat-processors';
-import { prepareOnDemandTools } from './tool-search';
+import { HEARTBEAT_CONTROLLER_DISABLED_BUILTIN_TOOLS, prepareOnDemandTools } from './tool-search';
 import { createSecretMessageRedactionProcessor } from './observability/secret-message-redaction';
 import { getMastraInstance } from './mastra-instance';
 
@@ -230,7 +230,7 @@ export async function createTourbillonController(
           },
         }
       : {}),
-    disableBuiltinTools: ['ask_user', 'submit_plan', 'subagent'],
+    disableBuiltinTools: [...HEARTBEAT_CONTROLLER_DISABLED_BUILTIN_TOOLS],
   });
 }
 
