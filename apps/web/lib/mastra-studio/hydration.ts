@@ -150,15 +150,29 @@ async function runHydration(deps: StudioHydrationDeps): Promise<StudioHydrationR
   return { hydrated, failed };
 }
 
+/** Production Studio build options. Hydration lists Agent tools directly, so the full set stays registered. */
+export function studioAgentBuildOptions(options: {
+  allowedMcpServerIds: string[];
+  companySettings: unknown;
+  toolFilter: (tools: Record<string, unknown>) => Record<string, unknown>;
+}): {
+  allowedMcpServerIds: string[];
+  companySettings: unknown;
+  toolFilter: (tools: Record<string, unknown>) => Record<string, unknown>;
+  onDemandTools: false;
+} {
+  return {
+    allowedMcpServerIds: options.allowedMcpServerIds,
+    companySettings: options.companySettings,
+    toolFilter: options.toolFilter,
+    onDemandTools: false,
+  };
+}
+
 const defaultDeps: StudioHydrationDeps = {
   listAgentRows: defaultListAgentRows,
   getCompany: defaultGetCompany,
-  buildAgent: (record, options) =>
-    createAgentWithSkills(record, {
-      allowedMcpServerIds: options.allowedMcpServerIds,
-      companySettings: options.companySettings as never,
-      toolFilter: options.toolFilter,
-    }),
+  buildAgent: (record, options) => createAgentWithSkills(record, studioAgentBuildOptions(options) as never),
   register: defaultRegister,
 };
 

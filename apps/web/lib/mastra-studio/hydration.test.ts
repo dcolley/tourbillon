@@ -9,11 +9,14 @@
  */
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   dropCompanyComputerTools,
   ensureStudioAgentsHydrated,
   isCompanyComputerToolKey,
   resetStudioHydrationCache,
+  studioAgentBuildOptions,
   studioAgentRecordForBuild,
 } from './hydration';
 // Relative import of the real production assembly (pattern: lib/chat/registry.ts).
@@ -200,6 +203,27 @@ describe('#348 C3 hydration', () => {
     const out = studioAgentRecordForBuild(row as never);
     assert.deepEqual(out.assignedToolsets, ['comments', 'planning']);
     assert.equal((out as unknown as Row).name, row.name);
+  });
+
+  it('production hydration keeps the full tool set by passing onDemandTools:false', () => {
+    const options = studioAgentBuildOptions({
+      allowedMcpServerIds: [],
+      companySettings: null,
+      toolFilter: (tools) => tools,
+    });
+    assert.equal(options.onDemandTools, false, 'Studio must register every permitted schema');
+
+    const src = readFileSync(join(__dirname, 'hydration.ts'), 'utf8');
+    assert.match(
+      src,
+      /buildAgent: \(record, options\) => createAgentWithSkills\(record, studioAgentBuildOptions\(options\) as never\)/,
+      'production hydration must build agents through studioAgentBuildOptions',
+    );
+    assert.match(
+      src,
+      /onDemandTools: false/,
+      'production hydration must keep passing onDemandTools:false',
+    );
   });
 
   it('dropCompanyComputerTools: exact keys + computer* prefix; unrelated keys kept', () => {

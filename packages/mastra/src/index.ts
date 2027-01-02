@@ -31,6 +31,7 @@ export * from './tools/role-tools';
 export * from './skills/skill-loader';
 export * from './skills/on-demand-skills';
 export * from './heartbeat-processors';
+export * from './tool-search';
 export * from './tools/skill-tools';
 export * from './observability/harness-event-writer';
 export * from './observability/heartbeat-tracing-options';

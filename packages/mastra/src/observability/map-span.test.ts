@@ -308,6 +308,28 @@ describe('Observational Memory span detection', () => {
     assert.equal(event.eventType, 'om_reflection', 'Span with reflection name should map to om_reflection');
   });
 
+  it('copies per-step tool schema count and size onto model_step payloads (#392)', () => {
+    const testSpan = span({
+      type: 'model_step' as any,
+      name: 'step: 0',
+      metadata: {
+        companyId: 'company-1',
+        heartbeatRunId: 'run-1',
+      },
+      requestContext: {
+        toolSchemaCount: 17,
+        toolSchemaBytes: 4096,
+      },
+    });
+
+    const event = mapExportedSpanToEvent(testSpan);
+    assert.ok(event);
+    assert.equal(event.eventType, 'model_step');
+    const payload = event.payload as Record<string, unknown>;
+    assert.equal(payload.toolSchemaCount, 17);
+    assert.equal(payload.toolSchemaBytes, 4096);
+  });
+
   it('detects OM observation by entityName', () => {
     const testSpan = span({
       type: 'processor_run' as any,

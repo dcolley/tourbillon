@@ -84,8 +84,8 @@ export const listToolsTool = createTool({
   description:
     'List all tools currently available to you (id + one-line description + optional toolset/tier). ' +
     'Call when unsure what capabilities you have or before exploring unfamiliar tools. ' +
-    'Use getToolDetails(id) to fetch the full schema for a tool before first use. ' +
-    'Prefer calling tools directly once you know their parameters — no invokeTool wrapper needed.',
+    'Use getToolDetails(id) to inspect one schema. ' +
+    'A tool that is not already available must be activated with load_tool before you call it.',
   inputSchema: z.object({}),
   execute: async (_inputData, { requestContext }) => {
     const { agentId, companyId, runId } = extractToolRuntimeContext(requestContext);
@@ -135,8 +135,8 @@ export const getToolDetailsTool = createTool({
   id: 'getToolDetails',
   description:
     'Get the full description and input schema for one tool by id (from listTools). ' +
-    'Call before first use of a tool whose parameters you do not know. ' +
-    'Once you know the schema, prefer calling the tool directly — no invokeTool wrapper needed.',
+    'Call to inspect one schema. ' +
+    'If the tool is not already available on this step, call load_tool with that id and use it on the next step.',
   inputSchema: z.object({
     id: z.string().describe('Tool id, e.g. webSearchTavily or createSubtask'),
   }),
